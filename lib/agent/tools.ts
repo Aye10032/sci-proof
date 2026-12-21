@@ -329,7 +329,7 @@ export function createCodexToolRouter(
       name: "apply_patch",
       supportsParallel: false,
       description:
-        "Creates, updates, moves, or deletes text files under `work/` using Codex patch format (`*** Begin Patch` ... `*** End Patch`).\n" +
+        "Creates, updates, moves, or deletes text files under `work/` using the patch format (`*** Begin Patch` ... `*** End Patch`).\n" +
         "Ideal for incrementally writing and refining `work/report-data.json` or reusable Python verification scripts.\n" +
         "Format:\n" +
         "*** Begin Patch\n" +

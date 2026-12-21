@@ -242,7 +242,7 @@ export async function startTaskExecution(taskId: string): Promise<void> {
       type: "status",
       status: "running",
       stage: "inspect",
-      message: `已启动 Codex 架构审查引擎（${meta.modelLabel} · ${meta.modelName} · Thinking: ${meta.thinkingLevel} · ${sandboxLabel}）`,
+      message: `已启动审查引擎（${meta.modelLabel} · ${meta.modelName} · Thinking: ${meta.thinkingLevel} · ${sandboxLabel}）`,
     });
 
     const outcome = await runCodexTurnLoop({

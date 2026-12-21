@@ -1527,13 +1527,7 @@ export function AgentTrace({
   meta: TaskMeta;
   events: AgentEvent[];
 }) {
-  const {
-    phases,
-    totalToolCalls,
-    totalExecCalls,
-    totalSubagents,
-    latestPlan,
-  } = React.useMemo(
+  const { phases, latestPlan } = React.useMemo(
     () =>
       buildPhaseGroups(
         events,
@@ -1581,27 +1575,8 @@ export function AgentTrace({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border bg-card">
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-4 py-2.5">
-        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          <span className="font-medium text-foreground">Codex 执行链追踪</span>
-          <Badge variant="outline">{phases.length} 个阶段</Badge>
-          <Badge variant="outline">{totalToolCalls} 次工具调用</Badge>
-          {totalExecCalls > 0 && (
-            <Badge variant="secondary">{totalExecCalls} 次沙箱命令</Badge>
-          )}
-          {totalSubagents > 0 && (
-            <Badge variant="secondary">
-              {totalSubagents} 个并行子智能体
-            </Badge>
-          )}
-          {meta.sandboxMode && (
-            <Badge variant="outline" className="font-mono">
-              {meta.sandboxMode}
-            </Badge>
-          )}
-        </div>
-
-        {phases.length > 0 && (
+      {phases.length > 0 && (
+        <div className="flex shrink-0 items-center justify-end border-b bg-muted/30 px-4 py-1.5">
           <Button
             type="button"
             variant="ghost"
@@ -1620,8 +1595,8 @@ export function AgentTrace({
               </>
             )}
           </Button>
-        )}
-      </div>
+        </div>
+      )}
 
       <MessageScrollerProvider autoScroll>
         <MessageScroller className="min-h-80 flex-1 sm:min-h-0">
@@ -1664,7 +1639,7 @@ export function AgentTrace({
               </MessageScrollerItem>
 
               {latestPlan && latestPlan.steps.length > 0 && (
-                <MessageScrollerItem messageId="codex-plan">
+                <MessageScrollerItem messageId="audit-plan">
                   <Trace>
                     <TraceCollapsible defaultOpen>
                       <TraceCollapsibleTrigger>
@@ -1741,7 +1716,7 @@ export function AgentTrace({
                         <TerminalIcon />
                       </TraceIcon>
                       <TraceTitle>
-                        等待 Codex 审查引擎启动工作区分析…
+                        等待审查引擎启动工作区分析…
                       </TraceTitle>
                     </TraceLine>
                   </Trace>
