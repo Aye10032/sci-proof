@@ -34,7 +34,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     <html
       lang="zh-CN"
       className={cn(
-        "h-full",
+        "h-full sm:has-data-[slot=task-detail-page]:h-dvh sm:has-data-[slot=task-detail-page]:overflow-hidden",
         "antialiased",
         geistSans.variable,
         geistMono.variable,
@@ -42,9 +42,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         notoSans.variable
       )}
     >
-      <body className="min-h-full flex flex-col bg-background text-foreground">
+      <body className="flex min-h-full flex-col bg-background text-foreground sm:has-data-[slot=task-detail-page]:h-dvh sm:has-data-[slot=task-detail-page]:overflow-hidden sm:[&:has([data-slot=task-detail-page])>footer]:hidden">
         <TooltipProvider>
-          <header className="sticky top-0 z-40 border-b bg-background/95 backdrop-blur">
+          <header className="sticky top-0 z-40 shrink-0 border-b bg-background/95 backdrop-blur">
             <div className="mx-auto flex h-14 w-full max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
               <Link
                 href="/"
@@ -71,9 +71,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             </div>
           </header>
 
-          <main className="flex-1">{children}</main>
+          <main className="flex min-h-0 flex-1 flex-col">{children}</main>
 
-          <footer className="border-t bg-muted/30">
+          <footer className="shrink-0 border-t bg-muted/30">
             <div className="mx-auto flex w-full max-w-6xl flex-col items-start justify-between gap-2 px-4 py-4 text-xs text-muted-foreground sm:flex-row sm:items-center sm:px-6">
               <span>
                 SciProof · 支持本地与在线双模型（OpenAI 兼容接口）及隔离 Python 沙箱重算

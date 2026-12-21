@@ -14,10 +14,13 @@ async function TaskMonitorLoader({
 
 function TaskMonitorFallback() {
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-8 sm:px-6">
-      <Skeleton className="h-10 w-full rounded-2xl" />
-      <Skeleton className="h-32 w-full rounded-2xl" />
-      <Skeleton className="h-96 w-full rounded-2xl" />
+    <div
+      data-slot="task-detail-page"
+      className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-4 px-4 py-4 sm:overflow-hidden sm:px-6"
+    >
+      <Skeleton className="h-9 w-full shrink-0 rounded-2xl" />
+      <Skeleton className="h-36 w-full shrink-0 rounded-2xl" />
+      <Skeleton className="min-h-80 w-full flex-1 rounded-2xl sm:min-h-0" />
     </div>
   );
 }

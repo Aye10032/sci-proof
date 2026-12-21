@@ -325,10 +325,13 @@ export function TaskMonitor({ taskId }: { taskId: string }) {
 
   if (loading) {
     return (
-      <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-8 sm:px-6">
-        <Skeleton className="h-12 w-full rounded-2xl" />
-        <Skeleton className="h-32 w-full rounded-2xl" />
-        <Skeleton className="h-96 w-full rounded-2xl" />
+      <div
+        data-slot="task-detail-page"
+        className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-4 px-4 py-4 sm:overflow-hidden sm:px-6"
+      >
+        <Skeleton className="h-9 w-full shrink-0 rounded-2xl" />
+        <Skeleton className="h-36 w-full shrink-0 rounded-2xl" />
+        <Skeleton className="min-h-80 w-full flex-1 rounded-2xl sm:min-h-0" />
       </div>
     );
   }
@@ -402,8 +405,11 @@ export function TaskMonitor({ taskId }: { taskId: string }) {
   const downloadUrl = `${reportUrl}?download=1`;
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-6 sm:px-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div
+      data-slot="task-detail-page"
+      className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-4 px-4 py-4 sm:overflow-hidden sm:px-6"
+    >
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
           <Button variant="outline" size="sm" onClick={() => router.push("/")}>
             <ArrowLeftIcon data-icon="inline-start" />
@@ -467,7 +473,7 @@ export function TaskMonitor({ taskId }: { taskId: string }) {
         </div>
       </div>
 
-      <Card>
+      <Card size="sm" className="shrink-0">
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -549,7 +555,9 @@ export function TaskMonitor({ taskId }: { taskId: string }) {
             <Alert variant="destructive">
               <AlertCircleIcon />
               <AlertTitle>执行过程出现异常</AlertTitle>
-              <AlertDescription>{meta.error}</AlertDescription>
+              <AlertDescription className="max-h-24 overflow-y-auto">
+                {meta.error}
+              </AlertDescription>
             </Alert>
           )}
         </CardContent>
@@ -558,8 +566,9 @@ export function TaskMonitor({ taskId }: { taskId: string }) {
       <Tabs
         value={activeTab}
         onValueChange={(v) => setActiveTab(v as "trace" | "report")}
+        className="min-h-0 flex-1"
       >
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-3">
           <TabsList>
             <TabsTrigger value="trace">
               <LayersIcon className="size-3.5" />
@@ -594,88 +603,95 @@ export function TaskMonitor({ taskId }: { taskId: string }) {
           )}
         </div>
 
-        <TabsContent value="trace" className="pt-2">
+        <TabsContent
+          value="trace"
+          className="flex min-h-0 flex-1 flex-col pt-1"
+        >
           <AgentTrace meta={meta} events={events} />
         </TabsContent>
 
-        <TabsContent value="report" className="flex flex-col gap-4 pt-2">
+        <TabsContent
+          value="report"
+          className="flex min-h-0 flex-1 flex-col gap-3 pt-1"
+        >
           {meta.reportReady && meta.reportSummary ? (
             <>
-              <Card>
-                <CardHeader>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <CardTitle>{meta.reportSummary.title}</CardTitle>
-                    <Badge
-                      variant={
-                        RISK_STYLE[meta.reportSummary.riskLevel].variant
-                      }
-                    >
-                      {RISK_STYLE[meta.reportSummary.riskLevel].label}
-                    </Badge>
-                  </div>
-                  <CardDescription>
-                    {meta.reportSummary.executiveSummary}
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  <div className="rounded-2xl border p-3">
-                    <div className="text-xs text-muted-foreground">严重问题</div>
-                    <div className="mt-1 text-2xl font-semibold text-destructive">
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl border bg-card px-4 py-2.5 text-xs">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <span className="truncate font-medium text-foreground">
+                    {meta.reportSummary.title}
+                  </span>
+                  <Badge
+                    variant={RISK_STYLE[meta.reportSummary.riskLevel].variant}
+                  >
+                    {RISK_STYLE[meta.reportSummary.riskLevel].label}
+                  </Badge>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
+                  <span>
+                    严重{" "}
+                    <strong className="text-destructive">
                       {meta.reportSummary.issueCounts.critical}
-                    </div>
-                  </div>
-                  <div className="rounded-2xl border p-3">
-                    <div className="text-xs text-muted-foreground">高风险问题</div>
-                    <div className="mt-1 text-2xl font-semibold">
+                    </strong>
+                  </span>
+                  <span>·</span>
+                  <span>
+                    高风险{" "}
+                    <strong className="text-foreground">
                       {meta.reportSummary.issueCounts.high}
-                    </div>
-                  </div>
-                  <div className="rounded-2xl border p-3">
-                    <div className="text-xs text-muted-foreground">中 / 低风险</div>
-                    <div className="mt-1 text-2xl font-semibold">
+                    </strong>
+                  </span>
+                  <span>·</span>
+                  <span>
+                    中/低风险{" "}
+                    <strong className="text-foreground">
                       {meta.reportSummary.issueCounts.medium +
                         meta.reportSummary.issueCounts.low}
-                    </div>
-                  </div>
-                  <div className="rounded-2xl border p-3">
-                    <div className="text-xs text-muted-foreground">
-                      数据核验（一致 / 异常）
-                    </div>
-                    <div className="mt-1 text-2xl font-semibold">
-                      {meta.reportSummary.verificationCounts.match} /{" "}
+                    </strong>
+                  </span>
+                  <span>·</span>
+                  <span>
+                    数据核验{" "}
+                    <strong className="text-foreground">
+                      {meta.reportSummary.verificationCounts.match}
+                    </strong>{" "}
+                    一致 /{" "}
+                    <strong className="text-foreground">
                       {meta.reportSummary.verificationCounts.mismatch +
                         meta.reportSummary.verificationCounts.suspicious}
-                    </div>
-                  </div>
-                </CardContent>
-                {meta.reportSummary.journalCompliance && (
-                  <CardContent className="pt-0">
-                    <Alert>
-                      <FileCheck2Icon />
-                      <AlertTitle>期刊投稿规范检查汇总</AlertTitle>
-                      <AlertDescription>
-                        符合 {meta.reportSummary.journalCompliance.pass} 项 ·
-                        建议优化 {meta.reportSummary.journalCompliance.warning}{" "}
-                        项 · 不符合 {meta.reportSummary.journalCompliance.fail}{" "}
-                        项 · 需人工核对{" "}
-                        {meta.reportSummary.journalCompliance.manual_check} 项
-                      </AlertDescription>
-                    </Alert>
-                  </CardContent>
-                )}
-              </Card>
+                    </strong>{" "}
+                    异常
+                  </span>
+                  {meta.reportSummary.journalCompliance && (
+                    <>
+                      <span>·</span>
+                      <span>
+                        投稿规范{" "}
+                        <strong className="text-foreground">
+                          {meta.reportSummary.journalCompliance.pass}
+                        </strong>{" "}
+                        符合 /{" "}
+                        <strong className="text-foreground">
+                          {meta.reportSummary.journalCompliance.fail}
+                        </strong>{" "}
+                        不符
+                      </span>
+                    </>
+                  )}
+                </div>
+              </div>
 
-              <div className="overflow-hidden rounded-2xl border bg-background">
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border bg-background">
                 <iframe
                   title="SciProof HTML 审查报告预览"
                   src={reportUrl}
                   sandbox="allow-scripts allow-modals"
-                  className="h-[78vh] w-full border-0 bg-white"
+                  className="min-h-80 w-full flex-1 border-0 bg-white sm:min-h-0"
                 />
               </div>
             </>
           ) : (
-            <Card>
+            <Card className="flex flex-1 items-center justify-center">
               <CardContent className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
                 <Spinner />
                 <span>HTML 审查报告正在生成中，完成后将自动展示…</span>

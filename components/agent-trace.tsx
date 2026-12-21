@@ -799,6 +799,7 @@ function ToolTraceRow({
   taskId: string;
   tool: ToolTraceItem;
 }) {
+  const [userOpen, setUserOpen] = React.useState<boolean | null>(null);
   const meta = describeToolRow(tool);
   const inputObj = asRecord(tool.input);
   const outputObj = asRecord(tool.result?.output);
@@ -1032,10 +1033,50 @@ function ToolTraceRow({
     );
   };
 
+  const isLiveStreaming = !tool.result && Boolean(tool.liveOutput);
+  const open = userOpen ?? isLiveStreaming;
+
   return (
-    <TraceCollapsible defaultOpen={!tool.result && Boolean(tool.liveOutput)}>
+    <TraceCollapsible
+      open={open}
+      onOpenChange={(nextOpen) => setUserOpen(nextOpen)}
+    >
       <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
       <TraceCollapsibleContent>{renderDetails()}</TraceCollapsibleContent>
+    </TraceCollapsible>
+  );
+}
+
+function ReasoningTraceRow({
+  item,
+  isTaskActive,
+}: {
+  item: ReasoningTraceItem;
+  isTaskActive: boolean;
+}) {
+  const [userOpen, setUserOpen] = React.useState<boolean | null>(null);
+  const isStreaming = item.streaming && isTaskActive;
+  const open = userOpen ?? isStreaming;
+
+  return (
+    <TraceCollapsible
+      open={open}
+      onOpenChange={(nextOpen) => setUserOpen(nextOpen)}
+    >
+      <TraceCollapsibleTrigger>
+        <TraceLine status={isStreaming ? "running" : undefined}>
+          <TraceIcon>
+            <BrainIcon />
+          </TraceIcon>
+          <TraceTitle>{isStreaming ? "正在思考…" : "思考过程"}</TraceTitle>
+          <TraceDescription>{item.text.length} 字</TraceDescription>
+        </TraceLine>
+      </TraceCollapsibleTrigger>
+      <TraceCollapsibleContent>
+        <div className="text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">
+          {item.text}
+        </div>
+      </TraceCollapsibleContent>
     </TraceCollapsible>
   );
 }
@@ -1094,8 +1135,8 @@ export function AgentTrace({
     latestPlan?.steps.filter((s) => s.status === "completed").length ?? 0;
 
   return (
-    <div className="flex flex-col overflow-hidden rounded-2xl border bg-card">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-4 py-2.5">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border bg-card">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <span className="font-medium text-foreground">Codex 执行链追踪</span>
           <Badge variant="outline">{phases.length} 个阶段</Badge>
@@ -1133,7 +1174,7 @@ export function AgentTrace({
       </div>
 
       <MessageScrollerProvider autoScroll>
-        <MessageScroller className="h-[68vh] min-h-80">
+        <MessageScroller className="min-h-80 flex-1 sm:min-h-0">
           <MessageScrollerViewport className="px-4 py-4 sm:px-5">
             <MessageScrollerContent className="gap-4">
               <MessageScrollerItem messageId="workspace-files">
@@ -1329,37 +1370,11 @@ export function AgentTrace({
                                     {block.items.map((item) => {
                                       if (item.kind === "reasoning") {
                                         return (
-                                          <TraceCollapsible
+                                          <ReasoningTraceRow
                                             key={item.id}
-                                            defaultOpen={item.streaming}
-                                          >
-                                            <TraceCollapsibleTrigger>
-                                              <TraceLine
-                                                status={
-                                                  item.streaming && isTaskActive
-                                                    ? "running"
-                                                    : undefined
-                                                }
-                                              >
-                                                <TraceIcon>
-                                                  <BrainIcon />
-                                                </TraceIcon>
-                                                <TraceTitle>
-                                                  {item.streaming && isTaskActive
-                                                    ? "正在思考…"
-                                                    : "思考过程"}
-                                                </TraceTitle>
-                                                <TraceDescription>
-                                                  {item.text.length} 字
-                                                </TraceDescription>
-                                              </TraceLine>
-                                            </TraceCollapsibleTrigger>
-                                            <TraceCollapsibleContent>
-                                              <div className="text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">
-                                                {item.text}
-                                              </div>
-                                            </TraceCollapsibleContent>
-                                          </TraceCollapsible>
+                                            item={item}
+                                            isTaskActive={isTaskActive}
+                                          />
                                         );
                                       }
 
