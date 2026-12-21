@@ -44,6 +44,7 @@ import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { resolveTaskDisplayTitle } from "@/lib/storage/task-title";
 import type { AgentEvent, TaskMeta, TaskStage } from "@/lib/storage/types";
 import { cn } from "@/lib/utils";
 
@@ -467,6 +468,7 @@ export function TaskMonitor({ taskId }: { taskId: string }) {
     )
   );
 
+  const displayTitle = resolveTaskDisplayTitle(meta);
   const reportUrl = `/api/tasks/${encodeURIComponent(taskId)}/report`;
   const downloadUrl = `${reportUrl}?download=1`;
 
@@ -481,7 +483,20 @@ export function TaskMonitor({ taskId }: { taskId: string }) {
             <ArrowLeftIcon data-icon="inline-start" />
             新建审查
           </Button>
-          <span className="font-mono text-sm font-semibold">{meta.id}</span>
+          <span
+            className="max-w-xs truncate text-sm font-semibold sm:max-w-md"
+            title={displayTitle}
+          >
+            {displayTitle}
+          </span>
+          {displayTitle !== meta.id && (
+            <span
+              className="font-mono text-xs text-muted-foreground"
+              title={`任务 ID: ${meta.id}`}
+            >
+              #{meta.id.slice(0, 8)}
+            </span>
+          )}
           <Badge variant="outline">{meta.modelLabel}</Badge>
           <Badge variant="secondary" className="font-mono">
             {meta.modelName}

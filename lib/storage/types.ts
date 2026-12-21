@@ -86,6 +86,7 @@ export interface PatchAppliedFileSummary {
 
 export interface TaskMeta {
   id: string;
+  title?: string;
   status: TaskStatus;
   stage: TaskStage;
   stageMessage: string;

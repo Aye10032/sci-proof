@@ -48,10 +48,12 @@ import type {
   PublicAppConfig,
   ThinkingLevel,
 } from "@/lib/config/env";
+import { deriveTitleFromUploadNames } from "@/lib/storage/task-title";
 import { cn } from "@/lib/utils";
 
 interface RecentTaskEntry {
   id: string;
+  title?: string;
   createdAt: string;
   expiresAt: string;
   modelLabel: string;
@@ -235,6 +237,68 @@ export function AuditWorkbench({
     getRecentTasksSnapshot,
     getRecentTasksServerSnapshot
   );
+  const backfilledIdsRef = React.useRef<Set<string>>(new Set());
+
+  React.useEffect(() => {
+    const missing = recentTasks.filter(
+      (item) => !item.title && !backfilledIdsRef.current.has(item.id)
+    );
+    if (missing.length === 0) return;
+    for (const item of missing) {
+      backfilledIdsRef.current.add(item.id);
+    }
+
+    let active = true;
+    void Promise.all(
+      missing.map(async (item) => {
+        try {
+          const res = await fetch(`/api/tasks/${encodeURIComponent(item.id)}`, {
+            cache: "no-store",
+          });
+          if (!res.ok) return null;
+          const data = (await res.json()) as { meta?: { title?: string } };
+          const title = data.meta?.title?.trim();
+          return title ? { id: item.id, title } : null;
+        } catch {
+          return null;
+        }
+      })
+    ).then((results) => {
+      if (!active) return;
+      const found = new Map<string, string>();
+      for (const r of results) {
+        if (r) found.set(r.id, r.title);
+      }
+      if (found.size === 0) return;
+      try {
+        const raw = window.localStorage.getItem(RECENT_TASKS_KEY);
+        if (!raw) return;
+        const parsed = JSON.parse(raw) as RecentTaskEntry[];
+        let changed = false;
+        const updated = parsed.map((entry) => {
+          const nextTitle = found.get(entry.id);
+          if (nextTitle && !entry.title) {
+            changed = true;
+            return { ...entry, title: nextTitle };
+          }
+          return entry;
+        });
+        if (changed) {
+          window.localStorage.setItem(
+            RECENT_TASKS_KEY,
+            JSON.stringify(updated)
+          );
+          window.dispatchEvent(new Event(RECENT_TASKS_EVENT));
+        }
+      } catch {
+        // Ignore storage errors.
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [recentTasks]);
 
   const totalBytes = React.useMemo(
     () => files.reduce((sum, f) => sum + f.size, 0),
@@ -323,6 +387,7 @@ export function AuditWorkbench({
         taskId?: string;
         meta?: {
           id: string;
+          title?: string;
           createdAt: string;
           expiresAt: string;
           modelLabel: string;
@@ -339,6 +404,9 @@ export function AuditWorkbench({
       if (json.meta) {
         const entry: RecentTaskEntry = {
           id: json.meta.id,
+          title:
+            json.meta.title ||
+            deriveTitleFromUploadNames(files.map((f) => f.name)),
           createdAt: json.meta.createdAt,
           expiresAt: json.meta.expiresAt,
           modelLabel: json.meta.modelLabel,
@@ -797,32 +865,41 @@ export function AuditWorkbench({
                 </div>
               ) : (
                 <div className="flex flex-col gap-2">
-                  {recentTasks.map((task) => (
-                    <Link
-                      key={task.id}
-                      href={`/tasks/${task.id}`}
-                      className="flex items-center justify-between gap-3 rounded-xl border bg-muted/20 px-3 py-2.5 text-sm transition-colors hover:bg-muted/50"
-                    >
-                      <div className="flex min-w-0 flex-col gap-0.5">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono text-xs font-medium">
-                            {task.id}
+                  {recentTasks.map((task) => {
+                    const displayTitle = task.title || task.id;
+                    return (
+                      <Link
+                        key={task.id}
+                        href={`/tasks/${task.id}`}
+                        className="flex items-center justify-between gap-3 rounded-xl border bg-muted/20 px-3 py-2.5 text-sm transition-colors hover:bg-muted/50"
+                      >
+                        <div className="flex min-w-0 flex-1 flex-col gap-1">
+                          <span
+                            className="truncate text-sm font-medium text-foreground"
+                            title={displayTitle}
+                          >
+                            {displayTitle}
                           </span>
-                          <Badge variant="outline">{task.modelLabel}</Badge>
-                          {task.hasGuidelines && (
-                            <Badge variant="secondary">含投稿审查</Badge>
-                          )}
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                            <Badge variant="outline">{task.modelLabel}</Badge>
+                            {task.hasGuidelines && (
+                              <Badge variant="secondary">含投稿审查</Badge>
+                            )}
+                            <span>
+                              {task.fileCount} 个文件 ·{" "}
+                              {new Date(task.createdAt).toLocaleString(
+                                "zh-CN",
+                                {
+                                  hour12: false,
+                                }
+                              )}
+                            </span>
+                          </div>
                         </div>
-                        <span className="text-xs text-muted-foreground">
-                          {task.fileCount} 个文件 ·{" "}
-                          {new Date(task.createdAt).toLocaleString("zh-CN", {
-                            hour12: false,
-                          })}
-                        </span>
-                      </div>
-                      <CheckCircle2Icon className="size-4 shrink-0 text-muted-foreground" />
-                    </Link>
-                  ))}
+                        <CheckCircle2Icon className="size-4 shrink-0 text-muted-foreground" />
+                      </Link>
+                    );
+                  })}
                 </div>
               )}
             </CardContent>

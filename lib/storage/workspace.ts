@@ -12,6 +12,10 @@ import {
   type ThinkingLevel,
 } from "@/lib/config/env";
 import { abortRunningTask, publishTaskEvent } from "@/lib/storage/event-bus";
+import {
+  deriveTitleFromUploadNames,
+  resolveTaskDisplayTitle,
+} from "@/lib/storage/task-title";
 import type {
   AgentEvent,
   AgentEventPayload,
@@ -281,8 +285,14 @@ export async function createTaskWorkspace(
       nowMs + retentionDays * 24 * 60 * 60 * 1000
     ).toISOString();
 
+    const title =
+      deriveTitleFromUploadNames(
+        input.files.map((f) => sanitizeSegment(path.basename(f.name || "upload")))
+      ) || taskId;
+
     const meta: TaskMeta = {
       id: taskId,
+      title,
       status: "queued",
       stage: "init",
       stageMessage: "任务已创建，正在准备分析工作区…",
@@ -323,7 +333,14 @@ export async function readTaskMeta(id: string): Promise<TaskMeta | null> {
   const metaPath = path.join(getTaskDir(id), "meta.json");
   try {
     const raw = await fs.readFile(metaPath, "utf-8");
-    return JSON.parse(raw) as TaskMeta;
+    const parsed = JSON.parse(raw) as TaskMeta;
+    if (!parsed.title?.trim()) {
+      return {
+        ...parsed,
+        title: resolveTaskDisplayTitle(parsed),
+      };
+    }
+    return parsed;
   } catch {
     return null;
   }
