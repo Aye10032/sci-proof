@@ -81,7 +81,9 @@ export async function GET(
 
         if (
           event.type === "status" &&
-          (event.status === "completed" || event.status === "failed")
+          (event.status === "completed" ||
+            event.status === "failed" ||
+            event.status === "cancelled")
         ) {
           closeStream();
         }
@@ -98,7 +100,8 @@ export async function GET(
       if (
         !latestMeta ||
         latestMeta.status === "completed" ||
-        latestMeta.status === "failed"
+        latestMeta.status === "failed" ||
+        latestMeta.status === "cancelled"
       ) {
         closeStream();
         return;

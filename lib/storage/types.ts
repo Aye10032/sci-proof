@@ -6,7 +6,12 @@ export interface SubAgentEventAttribution {
   agentNickname?: string;
 }
 
-export type TaskStatus = "queued" | "running" | "completed" | "failed";
+export type TaskStatus =
+  | "queued"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled";
 
 export type TaskStage =
   | "init"
@@ -105,6 +110,8 @@ export interface TaskMeta {
   reportReady: boolean;
   reportSummary?: ReportSummary;
   error?: string;
+  queuePosition?: number;
+  queueAhead?: number;
 }
 
 export type AgentEventPayload =
@@ -112,6 +119,13 @@ export type AgentEventPayload =
       type: "status";
       status: TaskStatus;
       stage: TaskStage;
+      message: string;
+    }
+  | {
+      type: "queue_update";
+      position: number;
+      ahead: number;
+      waitingTotal: number;
       message: string;
     }
   | ({

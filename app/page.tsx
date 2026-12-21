@@ -3,12 +3,14 @@ import { connection } from "next/server";
 
 import { AuditWorkbench } from "@/components/audit-workbench";
 import { Skeleton } from "@/components/ui/skeleton";
+import { getQueueSummary } from "@/lib/agent/scheduler";
 import { getPublicAppConfig } from "@/lib/config/env";
 
 async function DynamicWorkbench() {
   await connection();
   const config = getPublicAppConfig();
-  return <AuditWorkbench config={config} />;
+  const initialQueue = getQueueSummary();
+  return <AuditWorkbench config={config} initialQueue={initialQueue} />;
 }
 
 function WorkbenchFallback() {

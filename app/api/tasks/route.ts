@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { startTaskExecution } from "@/lib/agent/runner";
+import { enqueueTask, getQueueSummary } from "@/lib/agent/scheduler";
 import {
   getMaxUploadBytes,
   getMaxUploadMb,
@@ -11,8 +11,13 @@ import {
 import { cleanupExpiredTasks } from "@/lib/storage/cleanup";
 import {
   createTaskWorkspace,
+  readTaskMeta,
   type UploadedInputFile,
 } from "@/lib/storage/workspace";
+
+export async function GET() {
+  return NextResponse.json(getQueueSummary());
+}
 
 export async function POST(request: Request) {
   void cleanupExpiredTasks().catch(() => {});
@@ -89,9 +94,13 @@ export async function POST(request: Request) {
       contextWindow: modelConfig.contextWindow,
     });
 
-    void startTaskExecution(meta.id);
+    const queue = await enqueueTask(meta.id);
+    const latestMeta = (await readTaskMeta(meta.id)) ?? meta;
 
-    return NextResponse.json({ taskId: meta.id, meta }, { status: 201 });
+    return NextResponse.json(
+      { taskId: meta.id, meta: latestMeta, queue },
+      { status: 201 }
+    );
   } catch (err) {
     const message = err instanceof Error ? err.message : "创建审查任务失败";
     return NextResponse.json({ error: message }, { status: 400 });

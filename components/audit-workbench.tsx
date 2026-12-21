@@ -42,6 +42,7 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import type { QueueSummary } from "@/lib/agent/scheduler";
 import type {
   ModelProfileId,
   PublicAppConfig,
@@ -157,7 +158,13 @@ function getFileTypeMeta(name: string): {
   return { label: "其他文件", Icon: FileTextIcon };
 }
 
-export function AuditWorkbench({ config }: { config: PublicAppConfig }) {
+export function AuditWorkbench({
+  config,
+  initialQueue,
+}: {
+  config: PublicAppConfig;
+  initialQueue?: QueueSummary;
+}) {
   const router = useRouter();
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
 
@@ -177,6 +184,52 @@ export function AuditWorkbench({ config }: { config: PublicAppConfig }) {
   );
   const [submitting, setSubmitting] = React.useState(false);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
+  const [queueStatus, setQueueStatus] = React.useState<QueueSummary>(
+    initialQueue ?? { runningCount: 0, queuedCount: 0, maxConcurrent: 1 }
+  );
+
+  React.useEffect(() => {
+    let active = true;
+
+    const fetchQueueStatus = async () => {
+      try {
+        const res = await fetch("/api/tasks", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = (await res.json()) as Partial<QueueSummary>;
+        if (
+          active &&
+          typeof data.runningCount === "number" &&
+          typeof data.queuedCount === "number" &&
+          typeof data.maxConcurrent === "number"
+        ) {
+          setQueueStatus({
+            runningCount: data.runningCount,
+            queuedCount: data.queuedCount,
+            maxConcurrent: data.maxConcurrent,
+          });
+        }
+      } catch {
+        // Ignore transient polling failures.
+      }
+    };
+
+    const onFocus = () => {
+      void fetchQueueStatus();
+    };
+    window.addEventListener("focus", onFocus);
+    const timer = setInterval(() => {
+      void fetchQueueStatus();
+    }, 10_000);
+
+    return () => {
+      active = false;
+      window.removeEventListener("focus", onFocus);
+      clearInterval(timer);
+    };
+  }, []);
+
+  const isQueueBusy = queueStatus.runningCount >= queueStatus.maxConcurrent;
+  const aheadWhenSubmitted = queueStatus.runningCount + queueStatus.queuedCount;
   const recentTasks = React.useSyncExternalStore(
     subscribeRecentTasks,
     getRecentTasksSnapshot,
@@ -664,6 +717,17 @@ export function AuditWorkbench({ config }: { config: PublicAppConfig }) {
                 </AlertDescription>
               </Alert>
 
+              {isQueueBusy && (
+                <Alert>
+                  <ClockIcon />
+                  <AlertTitle>当前有审查任务正在进行，提交后将自动排队</AlertTitle>
+                  <AlertDescription>
+                    为保证核查稳定性与算力资源，系统同时仅允许执行 {queueStatus.maxConcurrent} 个审查任务（单人串行）。现在提交将排在等待队列第{" "}
+                    {queueStatus.queuedCount + 1} 位（前方共 {aheadWhenSubmitted} 个任务），前序任务结束或取消后将自动开始，您也可随时在任务页手动取消排队。
+                  </AlertDescription>
+                </Alert>
+              )}
+
               {errorMsg && (
                 <Alert variant="destructive">
                   <AlertCircleIcon />
@@ -687,7 +751,14 @@ export function AuditWorkbench({ config }: { config: PublicAppConfig }) {
                 {submitting ? (
                   <>
                     <Spinner data-icon="inline-start" />
-                    正在上传并启动 AI Agent…
+                    {isQueueBusy
+                      ? "正在上传并加入排队…"
+                      : "正在上传并启动 AI Agent…"}
+                  </>
+                ) : isQueueBusy ? (
+                  <>
+                    <ClockIcon data-icon="inline-start" />
+                    提交并加入排队（前方 {aheadWhenSubmitted} 个）
                   </>
                 ) : (
                   <>

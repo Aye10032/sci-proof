@@ -773,6 +773,8 @@ export async function runCodexTurnLoop(
         },
       });
 
+      if (params.abortSignal.aborted) break;
+
       const toolResultParts: ToolResultPart[] = outcomes.map((o) => ({
         type: "tool-result",
         toolCallId: o.toolCallId,

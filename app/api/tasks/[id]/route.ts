@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 
 import {
+  getTaskQueuePosition,
+  prepareTaskForDeletion,
+} from "@/lib/agent/scheduler";
+import {
   deleteTask,
   isTaskExpired,
   readTaskEvents,
@@ -33,8 +37,19 @@ export async function GET(
     );
   }
 
+  const liveQueue =
+    meta.status === "queued" ? getTaskQueuePosition(id) : null;
+  const enrichedMeta = liveQueue
+    ? {
+        ...meta,
+        queuePosition: liveQueue.position,
+        queueAhead: liveQueue.ahead,
+        stageMessage: liveQueue.message,
+      }
+    : meta;
+
   const events = await readTaskEvents(id);
-  return NextResponse.json({ meta, events });
+  return NextResponse.json({ meta: enrichedMeta, events });
 }
 
 export async function DELETE(
@@ -46,6 +61,7 @@ export async function DELETE(
     return NextResponse.json({ error: "无效的任务 ID" }, { status: 400 });
   }
 
+  await prepareTaskForDeletion(id);
   const deleted = await deleteTask(id);
   if (!deleted) {
     return NextResponse.json(

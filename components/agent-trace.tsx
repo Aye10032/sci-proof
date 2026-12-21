@@ -3,12 +3,14 @@
 import * as React from "react";
 import {
   AlertCircleIcon,
+  BanIcon,
   BotIcon,
   BrainIcon,
   CheckCircle2Icon,
   ChevronsDownUpIcon,
   ChevronsUpDownIcon,
   CircleDashedIcon,
+  ClockIcon,
   Code2Icon,
   FileCheck2Icon,
   FileDiffIcon,
@@ -1711,14 +1713,40 @@ export function AgentTrace({
               {phases.length === 0 ? (
                 <MessageScrollerItem messageId="waiting">
                   <Trace>
-                    <TraceLine status="running">
-                      <TraceIcon>
-                        <TerminalIcon />
-                      </TraceIcon>
-                      <TraceTitle>
-                        等待审查引擎启动工作区分析…
-                      </TraceTitle>
-                    </TraceLine>
+                    {meta.status === "queued" ? (
+                      <TraceLine status="pending">
+                        <TraceIcon>
+                          <ClockIcon />
+                        </TraceIcon>
+                        <TraceTitle>
+                          {meta.stageMessage ||
+                            "当前正在排队等待前方审查任务完成…"}
+                        </TraceTitle>
+                      </TraceLine>
+                    ) : meta.status === "cancelled" ? (
+                      <TraceLine>
+                        <TraceIcon>
+                          <BanIcon />
+                        </TraceIcon>
+                        <TraceTitle>任务在启动前已被用户手动取消</TraceTitle>
+                      </TraceLine>
+                    ) : meta.status === "failed" ? (
+                      <TraceLine status="error">
+                        <TraceIcon>
+                          <AlertCircleIcon />
+                        </TraceIcon>
+                        <TraceTitle>任务在启动前异常中止</TraceTitle>
+                      </TraceLine>
+                    ) : (
+                      <TraceLine status="running">
+                        <TraceIcon>
+                          <TerminalIcon />
+                        </TraceIcon>
+                        <TraceTitle>
+                          等待审查引擎启动工作区分析…
+                        </TraceTitle>
+                      </TraceLine>
+                    )}
                   </Trace>
                 </MessageScrollerItem>
               ) : (
@@ -1895,6 +1923,17 @@ export function AgentTrace({
                       <CheckCircle2Icon />
                     </MarkerIcon>
                     <MarkerContent>审查完成 · HTML 报告已就绪</MarkerContent>
+                  </Marker>
+                </MessageScrollerItem>
+              )}
+
+              {meta.status === "cancelled" && (
+                <MessageScrollerItem messageId="marker-cancelled">
+                  <Marker variant="separator">
+                    <MarkerIcon>
+                      <BanIcon />
+                    </MarkerIcon>
+                    <MarkerContent>任务已由用户手动取消</MarkerContent>
                   </Marker>
                 </MessageScrollerItem>
               )}

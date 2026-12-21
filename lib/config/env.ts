@@ -145,6 +145,10 @@ export function getMaxUploadBytes(): number {
   return getMaxUploadMb() * 1024 * 1024;
 }
 
+export function getMaxConcurrentTasks(): number {
+  return parsePositiveInt(process.env.MAX_CONCURRENT_TASKS, 1, 1);
+}
+
 export function getAgentMaxSteps(): number {
   return parsePositiveInt(process.env.AGENT_MAX_STEPS, 40, 5);
 }

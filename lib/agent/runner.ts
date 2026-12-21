@@ -23,6 +23,8 @@ import {
   type ReportData,
 } from "@/lib/report/schema";
 import {
+  clearTaskAbortReason,
+  getTaskAbortReason,
   registerRunningTask,
   unregisterRunningTask,
 } from "@/lib/storage/event-bus";
@@ -204,9 +206,50 @@ ${traceLines}${draftRawSnippet}`,
   });
 }
 
+async function finalizeCancelledTask(taskId: string): Promise<void> {
+  const latest = await readTaskMeta(taskId);
+  if (!latest || latest.status === "cancelled") {
+    return;
+  }
+  const message = "审查任务已由用户手动取消。";
+  await updateTaskMeta(taskId, {
+    status: "cancelled",
+    stageMessage: message,
+    queuePosition: undefined,
+    queueAhead: undefined,
+  }).catch(() => {});
+  await appendTaskEvent(taskId, {
+    type: "status",
+    status: "cancelled",
+    stage: latest.stage,
+    message,
+  }).catch(() => {});
+}
+
 export async function startTaskExecution(taskId: string): Promise<void> {
+  const preAbortReason = getTaskAbortReason(taskId);
+  if (preAbortReason === "deleted") {
+    clearTaskAbortReason(taskId);
+    return;
+  }
+  if (preAbortReason === "cancelled") {
+    await finalizeCancelledTask(taskId);
+    clearTaskAbortReason(taskId);
+    return;
+  }
+
   const controller = new AbortController();
   registerRunningTask(taskId, controller);
+
+  if (controller.signal.aborted) {
+    const reason = getTaskAbortReason(taskId);
+    if (reason === "cancelled") {
+      await finalizeCancelledTask(taskId);
+    }
+    unregisterRunningTask(taskId);
+    clearTaskAbortReason(taskId);
+    return;
+  }
 
   let execManager: UnifiedExecProcessManager | null = null;
 
@@ -236,6 +279,8 @@ export async function startTaskExecution(taskId: string): Promise<void> {
       stage: "inspect",
       sandboxMode: sandboxCaps.mode,
       stageMessage: `正在连接 ${meta.modelLabel} (${meta.modelName}) 启动审查沙箱…`,
+      queuePosition: undefined,
+      queueAhead: undefined,
     });
 
     await appendTaskEvent(taskId, {
@@ -257,6 +302,9 @@ export async function startTaskExecution(taskId: string): Promise<void> {
     });
 
     if (controller.signal.aborted) {
+      if (getTaskAbortReason(taskId) === "cancelled") {
+        await finalizeCancelledTask(taskId);
+      }
       return;
     }
 
@@ -276,6 +324,13 @@ export async function startTaskExecution(taskId: string): Promise<void> {
         finalAssistantText: outcome.finalText,
         abortSignal: controller.signal,
       });
+    }
+
+    if (controller.signal.aborted) {
+      if (getTaskAbortReason(taskId) === "cancelled") {
+        await finalizeCancelledTask(taskId);
+      }
+      return;
     }
 
     // Mark all remaining plan steps completed on clean finish if a plan exists.
@@ -305,6 +360,9 @@ export async function startTaskExecution(taskId: string): Promise<void> {
     });
   } catch (err) {
     if (controller.signal.aborted) {
+      if (getTaskAbortReason(taskId) === "cancelled") {
+        await finalizeCancelledTask(taskId);
+      }
       return;
     }
     const message = err instanceof Error ? err.message : String(err);
@@ -327,5 +385,6 @@ export async function startTaskExecution(taskId: string): Promise<void> {
   } finally {
     execManager?.disposeAll();
     unregisterRunningTask(taskId);
+    clearTaskAbortReason(taskId);
   }
 }
