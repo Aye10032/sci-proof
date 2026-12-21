@@ -21,8 +21,8 @@ function WorkbenchFallback() {
         <Skeleton className="h-4 w-full max-w-2xl" />
       </div>
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <Skeleton className="h-96 rounded-2xl lg:col-span-7" />
-        <Skeleton className="h-96 rounded-2xl lg:col-span-5" />
+        <Skeleton className="h-96 rounded-2xl lg:col-span-8" />
+        <Skeleton className="h-96 rounded-2xl lg:col-span-4" />
       </div>
     </div>
   );
