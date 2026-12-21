@@ -66,6 +66,10 @@ export const ReportDataSchema = z.object({
         rawDataLocation: z.string().describe("原始数据中的位置（文件名/Sheet/行列范围）"),
         evidence: z.string().describe("具体数值对比、哈希值或异常证据"),
         recomputationCode: z.string().optional().describe("复现该核查结果的 Python 核心代码片段"),
+        figurePaths: z
+          .array(z.string())
+          .default([])
+          .describe("可选：关联的工作区核查对比图路径列表（如 work/plots/issue_01_compare.png），渲染报告时将自动以 Base64 内嵌到独立 HTML 中"),
         recommendation: z.string().describe("给作者的具体核对与修正建议"),
       })
     )
@@ -77,9 +81,23 @@ export const ReportDataSchema = z.object({
         method: z.string().describe("检查方法（如 感知哈希比对 / 视觉多模态检查 / 像素统计）"),
         status: ReportImageStatusSchema,
         findings: z.string().describe("发现与说明"),
+        figurePath: z
+          .string()
+          .optional()
+          .describe("可选：需要内嵌展示的原图或复用高亮对比图路径（如 work/plots/fig2_dup_box.png 或 input/fig2.png）"),
       })
     )
     .default([]),
+  embeddedFigures: z
+    .array(
+      z.object({
+        title: z.string().describe("图表标题，如 表1各组均值与SD重算对比图"),
+        path: z.string().describe("工作区图像相对路径，如 work/plots/table1_recomp.png"),
+        caption: z.string().default("").describe("图表核查说明与结论注解"),
+      })
+    )
+    .default([])
+    .describe("可选：由 Python/matplotlib 生成并内嵌到独立 HTML 报告中的可视化验证与取证对比图集"),
   journalCompliance: z
     .object({
       targetGuidelinesSummary: z.string().describe("用户提供的期刊投稿要求摘要"),

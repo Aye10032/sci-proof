@@ -53,6 +53,26 @@ export interface ReportSummary {
   };
 }
 
+export type PlanStepStatus = "pending" | "in_progress" | "completed";
+
+export interface PlanStepItem {
+  step: string;
+  status: PlanStepStatus;
+}
+
+export interface TaskPlanState {
+  explanation?: string;
+  steps: PlanStepItem[];
+  updatedAt: string;
+}
+
+export interface PatchAppliedFileSummary {
+  path: string;
+  action: "add" | "update" | "delete" | "move";
+  moveTo?: string;
+  diff: string;
+}
+
 export interface TaskMeta {
   id: string;
   status: TaskStatus;
@@ -65,6 +85,13 @@ export interface TaskMeta {
   modelLabel: string;
   modelName: string;
   thinkingLevel: ThinkingLevel;
+  contextWindow: number;
+  contextTokens?: number;
+  contextEstimated?: boolean;
+  totalTokens?: number;
+  compactionCount?: number;
+  sandboxMode?: string;
+  plan?: TaskPlanState;
   hasJournalGuidelines: boolean;
   files: UploadedFileInfo[];
   totalBytes: number;
@@ -86,9 +113,19 @@ export type AgentEventPayload =
       step: number;
     }
   | {
+      type: "reasoning_delta";
+      step: number;
+      delta: string;
+    }
+  | {
       type: "reasoning";
       step: number;
       text: string;
+    }
+  | {
+      type: "assistant_text_delta";
+      step: number;
+      delta: string;
     }
   | {
       type: "assistant_text";
@@ -103,6 +140,12 @@ export type AgentEventPayload =
       input: unknown;
     }
   | {
+      type: "exec_output_delta";
+      step: number;
+      toolCallId: string;
+      chunk: string;
+    }
+  | {
       type: "tool_result";
       step: number;
       toolCallId: string;
@@ -110,6 +153,54 @@ export type AgentEventPayload =
       durationMs: number;
       success: boolean;
       output: unknown;
+    }
+  | {
+      type: "plan_update";
+      step: number;
+      explanation?: string;
+      plan: PlanStepItem[];
+    }
+  | {
+      type: "patch_applied";
+      step: number;
+      toolCallId: string;
+      files: PatchAppliedFileSummary[];
+    }
+  | {
+      type: "image_view";
+      step: number;
+      toolCallId: string;
+      path: string;
+      previewPath?: string;
+      width?: number;
+      height?: number;
+      mediaType: string;
+    }
+  | {
+      type: "retry";
+      step: number;
+      attempt: number;
+      maxAttempts: number;
+      delayMs: number;
+      reason: string;
+    }
+  | {
+      type: "context_usage";
+      step: number;
+      inputTokens: number;
+      contextWindow: number;
+      totalTokens: number;
+      estimated: boolean;
+    }
+  | {
+      type: "compaction";
+      step: number;
+      beforeTokens: number;
+      afterTokensEstimate: number;
+      contextWindow: number;
+      compactedMessages: number;
+      keptMessages: number;
+      summaryPreview: string;
     }
   | {
       type: "report_ready";

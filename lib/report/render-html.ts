@@ -1,5 +1,15 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
+
+import { getPythonBin } from "@/lib/config/env";
 import type { ReportData } from "@/lib/report/schema";
 import type { UploadedFileInfo } from "@/lib/storage/types";
+import { resolveSafeWorkspacePath } from "@/lib/storage/workspace";
+
+const execFileAsync = promisify(execFile);
+const MAX_INLINE_REPORT_IMAGE_BYTES = 4 * 1024 * 1024;
 
 export interface ReportRenderContext {
   taskId: string;
@@ -9,6 +19,95 @@ export interface ReportRenderContext {
   modelName: string;
   thinkingLevel: string;
   files: UploadedFileInfo[];
+  resolvedImages?: Record<string, string>;
+}
+
+/**
+ * Resolves all workspace image paths referenced in `ReportData` (`embeddedFigures`,
+ * `issues[].figurePaths`, `imageAudit[].figurePath`) into self-contained Base64
+ * `data:image/...;base64,...` URIs so the downloaded `report.html` works 100% offline.
+ */
+export async function resolveEmbeddedReportImages(
+  taskDir: string,
+  data: ReportData
+): Promise<Record<string, string>> {
+  const candidates = new Set<string>();
+  for (const fig of data.embeddedFigures ?? []) {
+    if (fig.path?.trim()) candidates.add(fig.path.trim());
+  }
+  for (const issue of data.issues) {
+    for (const p of issue.figurePaths ?? []) {
+      if (p?.trim()) candidates.add(p.trim());
+    }
+  }
+  for (const img of data.imageAudit) {
+    if (img.figurePath?.trim()) candidates.add(img.figurePath.trim());
+  }
+
+  const resolved: Record<string, string> = {};
+  if (candidates.size === 0) {
+    return resolved;
+  }
+
+  const pythonBin = getPythonBin();
+
+  for (const rawPath of candidates) {
+    let absPath: string;
+    try {
+      absPath = resolveSafeWorkspacePath(taskDir, rawPath);
+    } catch {
+      continue;
+    }
+
+    const st = await fs.stat(absPath).catch(() => null);
+    if (!st || !st.isFile()) continue;
+
+    const ext = path.extname(absPath).toLowerCase();
+    const directMime =
+      ext === ".png"
+        ? "image/png"
+        : ext === ".jpg" || ext === ".jpeg"
+          ? "image/jpeg"
+          : ext === ".webp"
+            ? "image/webp"
+            : null;
+
+    if (directMime && st.size <= MAX_INLINE_REPORT_IMAGE_BYTES) {
+      const buf = await fs.readFile(absPath).catch(() => null);
+      if (buf) {
+        resolved[rawPath] = `data:${directMime};base64,${buf.toString("base64")}`;
+      }
+      continue;
+    }
+
+    // Convert `.tif`/`.tiff`/`.bmp` or downscale >4MB figures into optimized PNG via Pillow.
+    try {
+      const pyScript = [
+        "import base64, io, sys",
+        "from PIL import Image",
+        "img = Image.open(sys.argv[1])",
+        'if img.mode not in ("RGB", "RGBA"):',
+        '    img = img.convert("RGB")',
+        "if max(img.size) > 1800:",
+        "    img.thumbnail((1800, 1800), Image.Resampling.LANCZOS)",
+        "buf = io.BytesIO()",
+        'img.save(buf, format="PNG", optimize=True)',
+        'sys.stdout.write(base64.b64encode(buf.getvalue()).decode("ascii"))',
+      ].join("\n");
+
+      const { stdout } = await execFileAsync(pythonBin, ["-c", pyScript, absPath], {
+        timeout: 12_000,
+        maxBuffer: 12 * 1024 * 1024,
+      });
+      if (stdout) {
+        resolved[rawPath] = `data:image/png;base64,${stdout.trim()}`;
+      }
+    } catch {
+      // Skip unreadable/corrupt figure gracefully without failing report generation.
+    }
+  }
+
+  return resolved;
 }
 
 export function escapeHtml(input: string | number | undefined | null): string {
@@ -158,6 +257,20 @@ export function renderHtmlReport(
                   <pre><code>${escapeHtml(issue.recomputationCode)}</code></pre>
                 </details>`
               : "";
+            const issueFigures = (issue.figurePaths ?? [])
+              .map((fp) => {
+                const uri = ctx.resolvedImages?.[fp.trim()];
+                if (!uri) return "";
+                return `<figure class="embedded-fig">
+                  <img src="${uri}" alt="${escapeHtml(issue.title)}" loading="lazy" />
+                  <figcaption class="mono-sm">${escapeHtml(fp)}</figcaption>
+                </figure>`;
+              })
+              .filter(Boolean)
+              .join("\n");
+            const issueFiguresBlock = issueFigures
+              ? `<div class="issue-figures-grid">${issueFigures}</div>`
+              : "";
             return `
             <article class="issue-card sev-${escapeHtml(issue.severity)}" data-severity="${escapeHtml(issue.severity)}" data-search="${escapeHtml(
               `${issue.id} ${issue.title} ${issue.category} ${issue.description} ${issue.manuscriptLocation} ${issue.rawDataLocation} ${issue.evidence} ${issue.recommendation}`
@@ -187,6 +300,7 @@ export function renderHtmlReport(
                 <div class="meta-k">核查证据</div>
                 <pre>${escapeHtml(issue.evidence)}</pre>
               </div>
+              ${issueFiguresBlock}
               <div class="recommend-box">
                 <strong>修改建议：</strong>${escapeHtml(issue.recommendation)}
               </div>
@@ -201,12 +315,20 @@ export function renderHtmlReport(
       : data.imageAudit
           .map((img) => {
             const st = IMAGE_STATUS_LABEL[img.status];
+            const figUri = img.figurePath
+              ? ctx.resolvedImages?.[img.figurePath.trim()]
+              : undefined;
+            const previewHtml = figUri
+              ? `<div class="table-fig-wrap">
+                  <img src="${figUri}" alt="${escapeHtml(img.file)}" loading="lazy" />
+                </div>`
+              : "";
             return `
             <tr>
               <td class="mono-sm">${escapeHtml(img.file)}</td>
               <td>${escapeHtml(img.method)}</td>
               <td><span class="badge ${st.cls}">${escapeHtml(st.label)}</span></td>
-              <td>${escapeHtml(img.findings)}</td>
+              <td>${escapeHtml(img.findings)}${previewHtml}</td>
             </tr>`;
           })
           .join("\n");
@@ -257,6 +379,35 @@ export function renderHtmlReport(
         </section>`;
       })()
     : "";
+
+  const embeddedGalleryItems = (data.embeddedFigures ?? [])
+    .map((fig) => {
+      const uri = ctx.resolvedImages?.[fig.path.trim()];
+      if (!uri) return "";
+      return `<figure class="embedded-fig">
+        <div class="embedded-fig-title">${escapeHtml(fig.title)}</div>
+        <img src="${uri}" alt="${escapeHtml(fig.title)}" loading="lazy" />
+        ${
+          fig.caption
+            ? `<figcaption>${escapeHtml(fig.caption)}</figcaption>`
+            : `<figcaption class="mono-sm">${escapeHtml(fig.path)}</figcaption>`
+        }
+      </figure>`;
+    })
+    .filter(Boolean);
+
+  const embeddedGallerySectionHtml =
+    embeddedGalleryItems.length > 0
+      ? `<section class="section" id="embedded-figures-section">
+          <div class="section-head">
+            <h2>可视化重算与取证对比图集</h2>
+            <span class="badge badge-outline">共 ${embeddedGalleryItems.length} 幅内嵌图表</span>
+          </div>
+          <div class="gallery-grid">
+            ${embeddedGalleryItems.join("\n")}
+          </div>
+        </section>`
+      : "";
 
   const filesRowsHtml = ctx.files
     .map(
@@ -595,6 +746,42 @@ export function renderHtmlReport(
       font-weight: 600;
       color: var(--accent);
     }
+    .gallery-grid, .issue-figures-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 14px;
+    }
+    .embedded-fig {
+      margin: 0;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--subtle);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .embedded-fig-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .embedded-fig img, .table-fig-wrap img {
+      max-width: 100%;
+      height: auto;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #fff;
+      display: block;
+    }
+    .embedded-fig figcaption {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .table-fig-wrap {
+      margin-top: 8px;
+      max-width: 420px;
+    }
     .hidden { display: none !important; }
     @media print {
       body { background: #fff; padding: 0; }
@@ -727,6 +914,8 @@ export function renderHtmlReport(
         </table>
       </div>
     </section>
+
+    ${embeddedGallerySectionHtml}
 
     ${journalSectionHtml}
 

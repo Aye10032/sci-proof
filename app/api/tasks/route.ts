@@ -86,6 +86,7 @@ export async function POST(request: Request) {
       modelLabel: modelConfig.label,
       modelName: modelConfig.modelName,
       thinkingLevel,
+      contextWindow: modelConfig.contextWindow,
     });
 
     void startTaskExecution(meta.id);

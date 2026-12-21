@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
+import { unlockWorkspaceForDeletion } from "@/lib/agent/sandbox";
 import { getRetentionDays } from "@/lib/config/env";
 import { abortRunningTask } from "@/lib/storage/event-bus";
 import {
@@ -64,6 +65,7 @@ export async function cleanupExpiredTasks(options?: {
           if (validateTaskId(id)) {
             abortRunningTask(id);
           }
+          await unlockWorkspaceForDeletion(fullDir).catch(() => {});
           await fs.rm(fullDir, { recursive: true, force: true }).catch(() => {});
           deletedCount += 1;
         }

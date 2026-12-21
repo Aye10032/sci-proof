@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import JSZip from "jszip";
 
+import { unlockWorkspaceForDeletion } from "@/lib/agent/sandbox";
 import {
   getDataDir,
   getMaxUploadBytes,
@@ -162,6 +163,7 @@ export interface CreateTaskWorkspaceInput {
   modelLabel: string;
   modelName: string;
   thinkingLevel: ThinkingLevel;
+  contextWindow: number;
 }
 
 export async function createTaskWorkspace(
@@ -291,6 +293,8 @@ export async function createTaskWorkspace(
       modelLabel: input.modelLabel,
       modelName: input.modelName,
       thinkingLevel: input.thinkingLevel,
+      contextWindow: input.contextWindow,
+      compactionCount: 0,
       hasJournalGuidelines,
       files: uploadedFiles,
       totalBytes: uploadedFiles.reduce((sum, f) => sum + f.size, 0),
@@ -449,6 +453,7 @@ export async function deleteTask(id: string): Promise<boolean> {
   } catch {
     return false;
   }
+  await unlockWorkspaceForDeletion(taskDir).catch(() => {});
   await fs.rm(taskDir, { recursive: true, force: true });
   return true;
 }

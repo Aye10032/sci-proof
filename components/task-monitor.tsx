@@ -85,6 +85,13 @@ function formatDuration(ms: number): string {
   return `${min} 分 ${rem} 秒`;
 }
 
+function formatTokens(tokens: number): string {
+  if (tokens >= 1000) {
+    return `${(tokens / 1000).toFixed(tokens >= 10000 ? 0 : 1)}K`;
+  }
+  return String(tokens);
+}
+
 function getStageProgress(
   stage: TaskStage,
   status: TaskMeta["status"],
@@ -193,6 +200,32 @@ export function TaskMonitor({ taskId }: { taskId: string }) {
                   return {
                     ...prev,
                     stepCount: Math.max(prev.stepCount, ev.step),
+                  };
+                }
+                if (ev.type === "plan_update") {
+                  return {
+                    ...prev,
+                    plan: {
+                      explanation: ev.explanation,
+                      steps: ev.plan,
+                      updatedAt: ev.ts,
+                    },
+                  };
+                }
+                if (ev.type === "context_usage") {
+                  return {
+                    ...prev,
+                    contextTokens: ev.inputTokens,
+                    contextEstimated: ev.estimated,
+                    totalTokens: ev.totalTokens,
+                  };
+                }
+                if (ev.type === "compaction") {
+                  return {
+                    ...prev,
+                    contextTokens: ev.afterTokensEstimate,
+                    contextEstimated: true,
+                    compactionCount: (prev.compactionCount ?? 0) + 1,
                   };
                 }
                 if (ev.type === "report_ready") {
@@ -326,11 +359,31 @@ export function TaskMonitor({ taskId }: { taskId: string }) {
     ? STAGE_ORDER_WITH_JOURNAL
     : STAGE_ORDER_BASE;
   const activeStageIdx = stageOrder.findIndex((s) => s.key === meta.stage);
-  const progressValue = getStageProgress(
-    meta.stage,
-    meta.status,
-    meta.hasJournalGuidelines
-  );
+  const planSteps = meta.plan?.steps ?? [];
+  const completedPlanCount = planSteps.filter(
+    (s) => s.status === "completed"
+  ).length;
+  const hasActivePlanStep = planSteps.some((s) => s.status === "in_progress");
+  const progressValue =
+    meta.status === "completed" || meta.stage === "done"
+      ? 100
+      : planSteps.length > 0
+        ? Math.min(
+            95,
+            Math.max(
+              10,
+              Math.round(
+                ((completedPlanCount + (hasActivePlanStep ? 0.45 : 0)) /
+                  planSteps.length) *
+                  100
+              )
+            )
+          )
+        : getStageProgress(
+            meta.stage,
+            meta.status,
+            meta.hasJournalGuidelines
+          );
 
   const elapsedMs = Math.max(
     0,
@@ -362,6 +415,12 @@ export function TaskMonitor({ taskId }: { taskId: string }) {
             {meta.modelName}
           </Badge>
           <Badge variant="outline">Thinking: {meta.thinkingLevel}</Badge>
+          {typeof meta.compactionCount === "number" &&
+            meta.compactionCount > 0 && (
+              <Badge variant="secondary">
+                已压缩上下文 {meta.compactionCount} 次
+              </Badge>
+            )}
           {meta.hasJournalGuidelines && (
             <Badge variant="default">含期刊投稿规范审查</Badge>
           )}
@@ -421,8 +480,34 @@ export function TaskMonitor({ taskId }: { taskId: string }) {
               )}
               <CardTitle>{meta.stageMessage}</CardTitle>
             </div>
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               <span>已执行 {meta.stepCount} 步</span>
+              {planSteps.length > 0 && (
+                <>
+                  <span>·</span>
+                  <span>
+                    计划 {completedPlanCount} / {planSteps.length}
+                  </span>
+                </>
+              )}
+              {typeof meta.contextTokens === "number" &&
+                meta.contextWindow > 0 && (
+                  <>
+                    <span>·</span>
+                    <span>
+                      上下文 {meta.contextEstimated ? "约 " : ""}
+                      {formatTokens(meta.contextTokens)} /{" "}
+                      {formatTokens(meta.contextWindow)} (
+                      {Math.min(
+                        100,
+                        Math.round(
+                          (meta.contextTokens / meta.contextWindow) * 100
+                        )
+                      )}
+                      %)
+                    </span>
+                  </>
+                )}
               <span>·</span>
               <span>耗时 {formatDuration(elapsedMs)}</span>
             </div>

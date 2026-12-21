@@ -27,6 +27,7 @@ export interface ModelProfileConfig {
   baseUrl: string;
   apiKey: string;
   defaultThinking: ThinkingLevel;
+  contextWindow: number;
   configured: boolean;
 }
 
@@ -36,12 +37,14 @@ export interface PublicModelInfo {
   modelName: string;
   configured: boolean;
   defaultThinking: ThinkingLevel;
+  contextWindow: number;
 }
 
 export interface PublicAppConfig {
   models: Record<ModelProfileId, PublicModelInfo>;
   retentionDays: number;
   maxUploadMb: number;
+  compactThreshold: number;
 }
 
 const PLACEHOLDER_KEYS = new Set([
@@ -102,6 +105,12 @@ export function getModelProfileConfig(id: ModelProfileId): ModelProfileConfig {
     process.env[`${prefix}_DEFAULT_THINKING`],
     "medium"
   );
+  const defaultContextWindow = id === "local" ? 65_536 : 128_000;
+  const contextWindow = parsePositiveInt(
+    process.env[`${prefix}_CONTEXT_WINDOW`],
+    defaultContextWindow,
+    4096
+  );
 
   const hasEndpoint = Boolean(baseUrl && modelName);
   const configured =
@@ -119,6 +128,7 @@ export function getModelProfileConfig(id: ModelProfileId): ModelProfileConfig {
     baseUrl,
     apiKey,
     defaultThinking,
+    contextWindow,
     configured,
   };
 }
@@ -137,6 +147,18 @@ export function getMaxUploadBytes(): number {
 
 export function getAgentMaxSteps(): number {
   return parsePositiveInt(process.env.AGENT_MAX_STEPS, 40, 5);
+}
+
+export function getContextCompactThreshold(): number {
+  const raw = process.env.CONTEXT_COMPACT_THRESHOLD?.trim();
+  if (!raw) return 0.75;
+  const parsed = Number.parseFloat(raw);
+  if (!Number.isFinite(parsed)) return 0.75;
+  return Math.min(0.95, Math.max(0.4, parsed));
+}
+
+export function getContextKeepRecentExchanges(): number {
+  return parsePositiveInt(process.env.CONTEXT_KEEP_RECENT_EXCHANGES, 4, 1);
 }
 
 export function getPythonTimeoutMs(): number {
@@ -179,6 +201,7 @@ export function getPublicAppConfig(): PublicAppConfig {
         modelName: local.modelName,
         configured: local.configured,
         defaultThinking: local.defaultThinking,
+        contextWindow: local.contextWindow,
       },
       online: {
         id: online.id,
@@ -186,9 +209,11 @@ export function getPublicAppConfig(): PublicAppConfig {
         modelName: online.modelName,
         configured: online.configured,
         defaultThinking: online.defaultThinking,
+        contextWindow: online.contextWindow,
       },
     },
     retentionDays: getRetentionDays(),
     maxUploadMb: getMaxUploadMb(),
+    compactThreshold: getContextCompactThreshold(),
   };
 }

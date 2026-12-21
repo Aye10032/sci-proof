@@ -128,6 +128,13 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function formatContextWindow(tokens: number): string {
+  if (tokens >= 1000) {
+    return `${Math.round(tokens / 1024)}K`;
+  }
+  return String(tokens);
+}
+
 function getFileTypeMeta(name: string): {
   label: string;
   Icon: React.ComponentType<{ className?: string }>;
@@ -558,7 +565,11 @@ export function AuditWorkbench({ config }: { config: PublicAppConfig }) {
                         </Badge>
                       </div>
                       <span className="w-full truncate font-mono text-xs text-muted-foreground">
-                        {config.models.local.modelName || "未设置 LOCAL_MODEL_NAME"}
+                        {config.models.local.modelName
+                          ? `${config.models.local.modelName} · ${formatContextWindow(
+                              config.models.local.contextWindow
+                            )}`
+                          : "未设置 LOCAL_MODEL_NAME"}
                       </span>
                     </ToggleGroupItem>
 
@@ -584,12 +595,17 @@ export function AuditWorkbench({ config }: { config: PublicAppConfig }) {
                         </Badge>
                       </div>
                       <span className="w-full truncate font-mono text-xs text-muted-foreground">
-                        {config.models.online.modelName || "未设置 ONLINE_MODEL_NAME"}
+                        {config.models.online.modelName
+                          ? `${config.models.online.modelName} · ${formatContextWindow(
+                              config.models.online.contextWindow
+                            )}`
+                          : "未设置 ONLINE_MODEL_NAME"}
                       </span>
                     </ToggleGroupItem>
                   </ToggleGroup>
                   <FieldDescription>
-                    涉密未发表原始数据建议优先使用本地模型；复杂多模态与深度统计审查推荐在线大模型。
+                    涉密未发表原始数据建议优先使用本地模型；复杂多模态与深度统计审查推荐在线大模型。上下文接近模型窗口{" "}
+                    {Math.round(config.compactThreshold * 100)}% 时将自动触发压缩。
                   </FieldDescription>
                 </Field>
 
