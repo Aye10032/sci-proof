@@ -1,9 +1,8 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono, Noto_Sans } from "next/font/google";
 import Link from "next/link";
-import { FlaskConicalIcon, ShieldCheckIcon } from "lucide-react";
+import { FlaskConicalIcon } from "lucide-react";
 
-import { Badge } from "@/components/ui/badge";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import "./globals.css";
@@ -45,7 +44,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       <body className="flex min-h-full flex-col bg-background text-foreground sm:has-data-[slot=task-detail-page]:h-dvh sm:has-data-[slot=task-detail-page]:overflow-hidden sm:[&:has([data-slot=task-detail-page])>footer]:hidden">
         <TooltipProvider>
           <header className="sticky top-0 z-40 shrink-0 border-b bg-background/95 backdrop-blur">
-            <div className="mx-auto flex h-14 w-full max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
+            <div className="mx-auto flex h-14 w-full max-w-6xl items-center px-4 sm:px-6">
               <Link
                 href="/"
                 className="flex items-center gap-2.5 text-foreground no-underline"
@@ -62,12 +61,6 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
                   </span>
                 </span>
               </Link>
-              <div className="flex items-center gap-2">
-                <Badge variant="secondary">
-                  <ShieldCheckIcon data-icon="inline-start" />
-                  Code Interpreter Agent
-                </Badge>
-              </div>
             </div>
           </header>
 

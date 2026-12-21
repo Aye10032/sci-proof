@@ -39,7 +39,6 @@ import {
   FieldGroup,
   FieldLabel,
 } from "@/components/ui/field";
-import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -324,11 +323,6 @@ export function AuditWorkbench({ config }: { config: PublicAppConfig }) {
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-8 sm:px-6">
       <section className="flex flex-col gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="outline">学术诚信核查</Badge>
-          <Badge variant="outline">Code Interpreter Python 沙箱</Badge>
-          <Badge variant="outline">{config.retentionDays} 天自动清理</Badge>
-        </div>
         <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
           论文与原始数据交叉审查工作台
         </h1>
@@ -529,10 +523,6 @@ export function AuditWorkbench({ config }: { config: PublicAppConfig }) {
           <Card>
             <CardHeader>
               <CardTitle>3. 模型与推理设置</CardTitle>
-              <CardDescription>
-                模型端点与密钥均由服务端环境变量统一托管，网页端仅选择模型档位与
-                Thinking Level
-              </CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-5">
               <FieldGroup>
@@ -768,31 +758,6 @@ export function AuditWorkbench({ config }: { config: PublicAppConfig }) {
           </Card>
         </div>
       </form>
-
-      <Separator />
-      <section className="grid grid-cols-1 gap-4 text-xs text-muted-foreground sm:grid-cols-3">
-        <div className="rounded-2xl border bg-card p-4 text-card-foreground">
-          <div className="mb-1 font-medium text-foreground">
-            1. 多格式材料与代码重算
-          </div>
-          Agent 通过 Python 直接解析 docx/doc/txt、xlsx/xls/csv、pptx/ppt
-          与图像，对均值、标准差、样本量、p 值及 Excel 公式做真实重算。
-        </div>
-        <div className="rounded-2xl border bg-card p-4 text-card-foreground">
-          <div className="mb-1 font-medium text-foreground">
-            2. 学术不端高危信号排查
-          </div>
-          自动检测跨表重复数据块、公式硬编码篡改、异常凑整、SD/SEM
-          混用以及基于感知哈希（旋转/翻转）的实验图像复用隐患。
-        </div>
-        <div className="rounded-2xl border bg-card p-4 text-card-foreground">
-          <div className="mb-1 font-medium text-foreground">
-            3. 独立 HTML 报告与期刊对照
-          </div>
-          审查完成后生成自包含交互式 HTML
-          报告，支持筛选、检索与打印导出 PDF；粘贴期刊投稿要求时自动追加合规审查。
-        </div>
-      </section>
     </div>
   );
 }
