@@ -197,6 +197,7 @@ export function TaskMonitor({ taskId }: { taskId: string }) {
                   };
                 }
                 if (ev.type === "step_start") {
+                  if (ev.agentId) return prev;
                   return {
                     ...prev,
                     stepCount: Math.max(prev.stepCount, ev.step),
@@ -213,6 +214,12 @@ export function TaskMonitor({ taskId }: { taskId: string }) {
                   };
                 }
                 if (ev.type === "context_usage") {
+                  if (ev.agentId) {
+                    return {
+                      ...prev,
+                      totalTokens: Math.max(prev.totalTokens ?? 0, ev.totalTokens),
+                    };
+                  }
                   return {
                     ...prev,
                     contextTokens: ev.inputTokens,
@@ -221,6 +228,7 @@ export function TaskMonitor({ taskId }: { taskId: string }) {
                   };
                 }
                 if (ev.type === "compaction") {
+                  if (ev.agentId) return prev;
                   return {
                     ...prev,
                     contextTokens: ev.afterTokensEstimate,

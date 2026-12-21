@@ -77,10 +77,14 @@ async function ensureFallbackReport(params: {
       .slice(-24)
       .map((e) => {
         if (e.type === "assistant_text") {
-          return `[步骤 ${e.step} 分析]\n${e.text.slice(0, 1400)}`;
+          const actor = e.agentNickname
+            ? `子智能体 ${e.agentNickname} · 步骤 ${e.step}`
+            : `主智能体 · 步骤 ${e.step}`;
+          return `[${actor} 分析]\n${e.text.slice(0, 1400)}`;
         }
         if (e.type === "tool_result") {
-          return `[工具 ${e.toolName} (${
+          const actor = e.agentNickname ? ` (${e.agentNickname})` : "";
+          return `[工具 ${e.toolName}${actor} (${
             e.success ? "成功" : "失败"
           })]\n${JSON.stringify(e.output).slice(0, 1200)}`;
         }

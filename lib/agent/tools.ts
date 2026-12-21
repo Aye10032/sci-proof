@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import type { ModelMessage } from "ai";
 import { z } from "zod";
 
 import {
@@ -9,7 +10,16 @@ import {
   PatchApplyError,
 } from "@/lib/agent/apply-patch";
 import type { TurnDiffTracker } from "@/lib/agent/diff-tracker";
-import { RespondToModelError } from "@/lib/agent/parallel";
+import {
+  DEFAULT_WAIT_TIMEOUT_MS,
+  MAX_WAIT_TIMEOUT_MS,
+  MIN_WAIT_TIMEOUT_MS,
+} from "@/lib/agent/multi-agent/manager";
+import type {
+  IMultiAgentController,
+  SubAgentAttribution,
+} from "@/lib/agent/multi-agent/types";
+import { AsyncRwLock, RespondToModelError } from "@/lib/agent/parallel";
 import { defineCoreTool, ToolRouter } from "@/lib/agent/router";
 import type { UnifiedExecProcessManager } from "@/lib/agent/unified-exec";
 import {
@@ -100,20 +110,48 @@ function inferStageFromPlan(
   return { stage: "inspect", activeText: text };
 }
 
+export interface MultiAgentToolBinding {
+  controller: IMultiAgentController;
+  callerAgentId: string | null;
+  callerDepth: number;
+  getParentMessages: () => readonly ModelMessage[];
+}
+
 export interface CreateCodexToolRouterOptions {
   taskId: string;
   taskDir: string;
   execManager: UnifiedExecProcessManager;
   diffTracker: TurnDiffTracker;
+  patchLock?: AsyncRwLock;
   hasJournalGuidelines: boolean;
   isVisionSupported: () => boolean;
   onReportPublished: () => void;
+  subagent?: SubAgentAttribution;
+  multiAgent?: MultiAgentToolBinding;
 }
 
 export function createCodexToolRouter(
   opts: CreateCodexToolRouterOptions
 ): ToolRouter {
   const router = new ToolRouter();
+  const subagentMeta = opts.subagent
+    ? {
+        agentId: opts.subagent.agentId,
+        agentNickname: opts.subagent.agentNickname,
+      }
+    : {};
+
+  const runSerializedPatch = async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (!opts.patchLock) {
+      return fn();
+    }
+    const release = await opts.patchLock.acquireWrite();
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  };
 
   // 1. `exec_command` — Unified Exec command & interactive PTY/REPL launcher
   router.register(
@@ -156,9 +194,8 @@ export function createCodexToolRouter(
         const interceptedPatch = extractInterceptedApplyPatch(args.cmd);
         if (interceptedPatch) {
           try {
-            const patchRes = await applyPatchInWorkspace(
-              opts.taskDir,
-              interceptedPatch
+            const patchRes = await runSerializedPatch(() =>
+              applyPatchInWorkspace(opts.taskDir, interceptedPatch)
             );
             opts.diffTracker.recordPatchFiles(patchRes.files);
             await appendTaskEvent(opts.taskId, {
@@ -166,6 +203,7 @@ export function createCodexToolRouter(
               step: ctx.step,
               toolCallId: ctx.toolCallId,
               files: patchRes.files,
+              ...subagentMeta,
             });
             return {
               modelText: patchRes.summaryText,
@@ -198,6 +236,7 @@ export function createCodexToolRouter(
               step: ctx.step,
               toolCallId: ctx.toolCallId,
               chunk,
+              ...subagentMeta,
             });
           },
         });
@@ -259,6 +298,7 @@ export function createCodexToolRouter(
                 step: ctx.step,
                 toolCallId: ctx.toolCallId,
                 chunk,
+                ...subagentMeta,
               });
             },
           });
@@ -310,13 +350,16 @@ export function createCodexToolRouter(
       }),
       execute: async ({ patch }, ctx) => {
         try {
-          const res = await applyPatchInWorkspace(opts.taskDir, patch);
+          const res = await runSerializedPatch(() =>
+            applyPatchInWorkspace(opts.taskDir, patch)
+          );
           opts.diffTracker.recordPatchFiles(res.files);
           await appendTaskEvent(opts.taskId, {
             type: "patch_applied",
             step: ctx.step,
             toolCallId: ctx.toolCallId,
             files: res.files,
+            ...subagentMeta,
           });
           return {
             modelText: res.summaryText,
@@ -458,6 +501,7 @@ export function createCodexToolRouter(
           width: dims.origWidth ?? dims.width,
           height: dims.origHeight ?? dims.height,
           mediaType: "image/png",
+          ...subagentMeta,
         });
 
         const resizeNote =
@@ -490,8 +534,10 @@ export function createCodexToolRouter(
     })
   );
 
-  // 5. `update_plan` — Exact Codex checklist plan tool (`plan_spec.rs` / `plan.rs`)
-  router.register(
+  // Root-only orchestration tools (`update_plan` & `publish_report` — omitted on sub-agents per Codex `omit_update_plan_instructions`).
+  if (!opts.subagent) {
+    // 5. `update_plan` — Exact Codex checklist plan tool (`plan_spec.rs` / `plan.rs`)
+    router.register(
     defineCoreTool({
       name: "update_plan",
       supportsParallel: false,
@@ -692,6 +738,200 @@ export function createCodexToolRouter(
       },
     })
   );
+  }
+
+  // Codex Multi-Agent Collab Tools (`codex-rs/core/src/tools/handlers/multi_agents/*` & `multi_agents_spec.rs`)
+  // Enabled only when `!exceeds_thread_spawn_depth_limit(next_thread_spawn_depth, agent_max_depth)` (`spec_plan.rs`).
+  // Default `expose_agent_type` is false (`!config.agent_roles.is_empty()`), so no custom `agent_type` roles are exposed.
+  if (
+    opts.multiAgent &&
+    opts.multiAgent.callerDepth + 1 <= opts.multiAgent.controller.maxDepth
+  ) {
+    const { controller, callerAgentId, callerDepth, getParentMessages } =
+      opts.multiAgent;
+
+    router.register(
+      defineCoreTool({
+        name: "spawn_agent",
+        supportsParallel: true,
+        description: `Spawn a sub-agent for a well-scoped task. Returns the spawned agent id plus the user-facing nickname when available. Spawned agents inherit your current model by default.
+
+### When to delegate vs. do the subtask yourself
+- First, quickly analyze the overall user task and form a succinct high-level plan. Identify which tasks are immediate blockers on the critical path, and which tasks are sidecar tasks that are needed but can run in parallel without blocking the next local step. As part of that plan, explicitly decide what immediate task you should do locally right now. Do this planning step before delegating to agents so you do not hand off the immediate blocking task to a submodel and then waste time waiting on it.
+- Use a subagent when a subtask is easy enough for it to handle and can run in parallel with your local work. Prefer delegating concrete, bounded sidecar tasks that materially advance the main task without blocking your immediate next local step.
+- Do not delegate urgent blocking work when your immediate next step depends on that result. If the very next action is blocked on that task, the main rollout should usually do it locally to keep the critical path moving.
+- Keep work local when the subtask is too difficult to delegate well and when it is tightly coupled, urgent, or likely to block your immediate next step.
+
+### Designing delegated subtasks
+- Subtasks must be concrete, well-defined, and self-contained.
+- Delegated subtasks must materially advance the main task.
+- Do not duplicate work between the main rollout and delegated subtasks.
+- Avoid issuing multiple delegate calls on the same unresolved thread unless the new delegated task is genuinely different and necessary.
+- Narrow the delegated ask to the concrete output you need next.
+- Decompose work so each delegated task has a disjoint write set in \`work/\` (all agents share the same workspace directory).
+
+### After you delegate
+- Call wait_agent very sparingly. Only call wait_agent when you need the result immediately for the next critical-path step and you are blocked until it returns.
+- Do not redo delegated subagent tasks yourself; focus on integrating results or tackling non-overlapping work.
+- While the subagent is running in the background, do meaningful non-overlapping work immediately.
+- Do not repeatedly wait by reflex.
+
+### Parallel delegation patterns
+- Run multiple independent information-seeking subtasks in parallel when you have distinct questions that can be answered independently.
+- Split verification or analysis into disjoint slices and spawn multiple agents for them in parallel when the write scopes do not overlap.
+- The key is to find opportunities to spawn multiple independent subtasks in parallel within the same round, while ensuring each subtask is well-defined, self-contained, and materially advances the main task.`,
+        inputSchema: z.object({
+          message: z
+            .string()
+            .min(1)
+            .describe("Initial plain-text task for the new agent."),
+          fork_context: z
+            .boolean()
+            .optional()
+            .describe(
+              "True forks the current thread history into the new agent; false or omitted starts with only the initial prompt."
+            ),
+          reasoning_effort: z
+            .enum(["none", "minimal", "low", "medium", "high"])
+            .optional()
+            .describe(
+              "Reasoning effort override for the new agent. Omit to inherit the parent effort."
+            ),
+        }),
+        execute: async (args) => {
+          const res = await controller.spawnAgent({
+            callerAgentId,
+            callerDepth,
+            message: args.message,
+            forkContext: args.fork_context,
+            reasoningEffort: args.reasoning_effort,
+            parentMessagesSnapshot: getParentMessages(),
+          });
+          return {
+            modelText: JSON.stringify(res),
+            logOutput: res,
+          };
+        },
+      })
+    );
+
+    router.register(
+      defineCoreTool({
+        name: "send_input",
+        supportsParallel: true,
+        description:
+          "Send a message to an existing agent. Use interrupt=true to redirect work immediately. You should reuse the agent by send_input if you believe your assigned task is highly dependent on the context of a previous task.",
+        inputSchema: z.object({
+          target: z
+            .string()
+            .min(1)
+            .describe("Agent id to message (from spawn_agent)."),
+          message: z
+            .string()
+            .min(1)
+            .describe("Plain-text message to send to the agent."),
+          interrupt: z
+            .boolean()
+            .optional()
+            .describe(
+              "True interrupts the current task and handles this message immediately; false or omitted queues it."
+            ),
+        }),
+        execute: async (args) => {
+          const res = await controller.sendInput({
+            callerAgentId,
+            target: args.target,
+            message: args.message,
+            interrupt: args.interrupt,
+          });
+          return {
+            modelText: JSON.stringify(res),
+            logOutput: res,
+          };
+        },
+      })
+    );
+
+    router.register(
+      defineCoreTool({
+        name: "wait_agent",
+        supportsParallel: true,
+        description:
+          "Wait for agents to reach a final status. Completed statuses may include the agent's final message. Returns empty status when timed out. Once the agent reaches a final status, a notification message will be received containing the same completed status.",
+        inputSchema: z.object({
+          targets: z
+            .array(z.string().min(1))
+            .min(1)
+            .describe(
+              "Agent ids to wait on. Pass multiple ids to wait for whichever finishes first."
+            ),
+          timeout_ms: z
+            .number()
+            .optional()
+            .describe(
+              `Timeout in milliseconds. Defaults to ${DEFAULT_WAIT_TIMEOUT_MS}, min ${MIN_WAIT_TIMEOUT_MS}, max ${MAX_WAIT_TIMEOUT_MS}. Prefer longer waits (minutes) to avoid busy polling.`
+            ),
+        }),
+        execute: async (args, ctx) => {
+          const res = await controller.waitAgents({
+            callerAgentId,
+            targets: args.targets,
+            timeoutMs: args.timeout_ms,
+            abortSignal: ctx.abortSignal,
+          });
+          return {
+            modelText: JSON.stringify(res),
+            logOutput: res,
+          };
+        },
+      })
+    );
+
+    router.register(
+      defineCoreTool({
+        name: "resume_agent",
+        supportsParallel: true,
+        description:
+          "Resume a previously closed agent by id so it can receive send_input and wait_agent calls.",
+        inputSchema: z.object({
+          id: z.string().min(1).describe("Agent id to resume."),
+        }),
+        execute: async ({ id }) => {
+          const res = await controller.resumeAgent(
+            callerAgentId,
+            callerDepth,
+            id
+          );
+          return {
+            modelText: JSON.stringify(res),
+            logOutput: res,
+          };
+        },
+      })
+    );
+
+    router.register(
+      defineCoreTool({
+        name: "close_agent",
+        supportsParallel: true,
+        description:
+          "Close an agent when it is no longer needed, and return the target agent's previous status before shutdown was requested. Completed agents remain open and count toward the concurrency limit until closed. Don't keep agents open for too long if they are not needed anymore.",
+        inputSchema: z.object({
+          target: z
+            .string()
+            .min(1)
+            .describe("Agent id to close (from spawn_agent)."),
+        }),
+        execute: async ({ target }) => {
+          const res = await controller.closeAgent(callerAgentId, target);
+          return {
+            modelText: JSON.stringify(res),
+            logOutput: res,
+          };
+        },
+      })
+    );
+  }
 
   return router;
 }

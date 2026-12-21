@@ -1,6 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
+import {
+  summarizeAgentStatusKind,
+  type SubAgentSummarySnapshot,
+} from "@/lib/agent/multi-agent/types";
 import { detectSandboxCapabilities } from "@/lib/agent/sandbox";
 import type { UnifiedExecProcessManager } from "@/lib/agent/unified-exec";
 import type { PlanStepItem, TaskMeta } from "@/lib/storage/types";
@@ -67,6 +71,7 @@ export async function renderEnvironmentContextXml(params: {
   meta: TaskMeta;
   execManager?: UnifiedExecProcessManager;
   currentPlan?: readonly PlanStepItem[];
+  subagents?: readonly SubAgentSummarySnapshot[];
 }): Promise<string> {
   const caps = detectSandboxCapabilities();
   const readOnlyRoots = params.meta.hasJournalGuidelines
@@ -76,6 +81,7 @@ export async function renderEnvironmentContextXml(params: {
   const workArtifacts = await listWorkArtifacts(params.taskDir);
   const activeSessions = params.execManager?.listActiveSessions() ?? [];
   const planSteps = params.currentPlan ?? params.meta.plan?.steps ?? [];
+  const subagents = params.subagents ?? [];
 
   const cliTools = [
     "python3",
@@ -129,6 +135,16 @@ export async function renderEnvironmentContextXml(params: {
       );
     }
     lines.push("  </active_plan>");
+  }
+
+  if (subagents.length > 0) {
+    lines.push("  <subagents>");
+    for (const agent of subagents) {
+      lines.push(
+        `    <agent id="${escapeXml(agent.agentId)}" nickname="${escapeXml(agent.nickname)}" status="${escapeXml(summarizeAgentStatusKind(agent.status))}" />`
+      );
+    }
+    lines.push("  </subagents>");
   }
 
   lines.push("</environment_context>");

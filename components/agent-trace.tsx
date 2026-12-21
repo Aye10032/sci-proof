@@ -3,6 +3,7 @@
 import * as React from "react";
 import {
   AlertCircleIcon,
+  BotIcon,
   BrainIcon,
   CheckCircle2Icon,
   ChevronsDownUpIcon,
@@ -16,6 +17,7 @@ import {
   FileTextIcon,
   FolderIcon,
   FolderSearchIcon,
+  GitForkIcon,
   ImageIcon,
   ListTodoIcon,
   Loader2Icon,
@@ -24,6 +26,7 @@ import {
   ScanSearchIcon,
   ScrollTextIcon,
   TerminalIcon,
+  UsersIcon,
 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -61,6 +64,7 @@ import {
   TraceTitle,
 } from "@/components/ui/trace";
 import { useHighlightedCode } from "@/hooks/use-highlighted-code";
+import type { AgentStatus } from "@/lib/agent/multi-agent/types";
 import type {
   AgentEvent,
   PatchAppliedFileSummary,
@@ -131,12 +135,29 @@ interface RetryTraceItem {
   reason: string;
 }
 
-type TraceEntry =
+type LeafTraceEntry =
   | ReasoningTraceItem
   | ToolTraceItem
   | AssistantTraceItem
   | CompactionTraceItem
   | RetryTraceItem;
+
+interface SubagentTraceItem {
+  kind: "subagent";
+  id: string;
+  nickname: string;
+  depth: number;
+  forkContext: boolean;
+  promptPreview: string;
+  status: AgentStatus;
+  stepsDone: number;
+  durationMs: number;
+  entries: LeafTraceEntry[];
+  toolCount: number;
+  hasError: boolean;
+}
+
+type TraceEntry = LeafTraceEntry | SubagentTraceItem;
 
 interface PhaseGroup {
   key: string;
@@ -146,6 +167,7 @@ interface PhaseGroup {
   entries: TraceEntry[];
   toolCount: number;
   execCount: number;
+  subagentCount: number;
   reasoningCount: number;
   totalDurationMs: number;
   hasError: boolean;
@@ -190,6 +212,14 @@ function getToolIcon(toolName: string) {
     case "publish_report":
     case "save_report":
       return <FileCheck2Icon />;
+    case "spawn_agent":
+      return <GitForkIcon />;
+    case "wait_agent":
+    case "send_input":
+    case "close_agent":
+    case "resume_agent":
+    case "list_agents":
+      return <UsersIcon />;
     case "run_python":
       return <Code2Icon />;
     case "list_workspace_files":
@@ -233,6 +263,27 @@ function isPhaseStage(stage: TaskStage): stage is PhaseStage {
   return stage !== "init" && stage !== "done" && stage !== "error";
 }
 
+function isSubagentRunning(status: AgentStatus): boolean {
+  return status === "pending_init" || status === "running";
+}
+
+function isSubagentErrored(status: AgentStatus): boolean {
+  return typeof status === "object" && status !== null && "errored" in status;
+}
+
+function computePhaseHasRunning(phase: PhaseGroup): boolean {
+  return phase.entries.some((entry) => {
+    if (entry.kind === "tool") return !entry.result;
+    if (entry.kind === "subagent") {
+      return (
+        isSubagentRunning(entry.status) ||
+        entry.entries.some((child) => child.kind === "tool" && !child.result)
+      );
+    }
+    return false;
+  });
+}
+
 function summarizeShellCmd(cmd: string, maxLen = 76): string {
   const firstLine = cmd.trim().split("\n")[0] ?? cmd;
   return firstLine.length > maxLen
@@ -248,23 +299,36 @@ function buildPhaseGroups(
   phases: PhaseGroup[];
   totalToolCalls: number;
   totalExecCalls: number;
+  totalSubagents: number;
   latestPlan: { steps: PlanStepItem[]; explanation?: string } | null;
 } {
   const sorted = [...events].sort((a, b) => a.seq - b.seq);
   const phases: PhaseGroup[] = [];
-  const toolIndex = new Map<string, { phase: PhaseGroup; item: ToolTraceItem }>();
-  const streamingReasoningByStep = new Map<
-    number,
-    { phase: PhaseGroup; item: ReasoningTraceItem }
+  const toolIndex = new Map<
+    string,
+    {
+      phase: PhaseGroup;
+      subagent?: SubagentTraceItem;
+      item: ToolTraceItem;
+    }
   >();
-  const streamingAssistantByStep = new Map<
-    number,
-    { phase: PhaseGroup; item: AssistantTraceItem }
+  const subagentIndex = new Map<
+    string,
+    { phase: PhaseGroup; item: SubagentTraceItem }
+  >();
+  const streamingReasoningByKey = new Map<
+    string,
+    { item: ReasoningTraceItem }
+  >();
+  const streamingAssistantByKey = new Map<
+    string,
+    { item: AssistantTraceItem }
   >();
 
   let currentPhase: PhaseGroup | null = null;
   let totalToolCalls = 0;
   let totalExecCalls = 0;
+  let totalSubagents = 0;
   let latestPlan: { steps: PlanStepItem[]; explanation?: string } | null =
     fallbackPlan && fallbackPlan.length > 0
       ? { steps: fallbackPlan, explanation: fallbackExplanation }
@@ -285,6 +349,7 @@ function buildPhaseGroups(
       entries: [],
       toolCount: 0,
       execCount: 0,
+      subagentCount: 0,
       reasoningCount: 0,
       totalDurationMs: 0,
       hasError: false,
@@ -293,6 +358,30 @@ function buildPhaseGroups(
     phases.push(next);
     currentPhase = next;
     return next;
+  };
+
+  const resolveContainer = (
+    agentId?: string
+  ): {
+    phase: PhaseGroup;
+    subagent?: SubagentTraceItem;
+    pushEntry: (entry: LeafTraceEntry) => void;
+  } => {
+    if (agentId) {
+      const sub = subagentIndex.get(agentId);
+      if (sub) {
+        return {
+          phase: sub.phase,
+          subagent: sub.item,
+          pushEntry: (entry) => sub.item.entries.push(entry),
+        };
+      }
+    }
+    const phase = currentPhase ?? ensurePhase("inspect");
+    return {
+      phase,
+      pushEntry: (entry) => phase.entries.push(entry),
+    };
   };
 
   for (const ev of sorted) {
@@ -311,74 +400,117 @@ function buildPhaseGroups(
       continue;
     }
 
+    if (ev.type === "subagent_spawned") {
+      const phase = currentPhase ?? ensurePhase("inspect");
+      const item: SubagentTraceItem = {
+        kind: "subagent",
+        id: ev.agentId,
+        nickname: ev.nickname,
+        depth: ev.depth,
+        forkContext: ev.forkContext,
+        promptPreview: ev.promptPreview,
+        status: "running",
+        stepsDone: 0,
+        durationMs: 0,
+        entries: [],
+        toolCount: 0,
+        hasError: false,
+      };
+      phase.entries.push(item);
+      phase.subagentCount += 1;
+      phase.hasRunning = true;
+      totalSubagents += 1;
+      subagentIndex.set(ev.agentId, { phase, item });
+      continue;
+    }
+
+    if (ev.type === "subagent_status") {
+      const found = subagentIndex.get(ev.agentId);
+      if (found) {
+        found.item.status = ev.status;
+        found.item.stepsDone = ev.stepsDone;
+        found.item.durationMs = ev.durationMs;
+        if (isSubagentErrored(ev.status)) {
+          found.item.hasError = true;
+          found.phase.hasError = true;
+        }
+        found.phase.hasRunning = computePhaseHasRunning(found.phase);
+      }
+      continue;
+    }
+
     if (ev.type === "reasoning_delta") {
-      const existing = streamingReasoningByStep.get(ev.step);
+      const streamKey = `${ev.agentId ?? "root"}:${ev.step}`;
+      const existing = streamingReasoningByKey.get(streamKey);
       if (existing) {
         existing.item.text += ev.delta;
       } else {
-        const phase = currentPhase ?? ensurePhase("inspect");
+        const container = resolveContainer(ev.agentId);
         const item: ReasoningTraceItem = {
           kind: "reasoning",
-          id: `reason-step-${ev.step}-${ev.seq}`,
+          id: `reason-${ev.agentId ?? "root"}-${ev.step}-${ev.seq}`,
           step: ev.step,
           text: ev.delta,
           streaming: true,
         };
-        phase.entries.push(item);
-        phase.reasoningCount += 1;
-        streamingReasoningByStep.set(ev.step, { phase, item });
+        container.pushEntry(item);
+        container.phase.reasoningCount += 1;
+        streamingReasoningByKey.set(streamKey, { item });
       }
       continue;
     }
 
     if (ev.type === "reasoning") {
-      const streaming = streamingReasoningByStep.get(ev.step);
+      const streamKey = `${ev.agentId ?? "root"}:${ev.step}`;
+      const streaming = streamingReasoningByKey.get(streamKey);
       if (streaming) {
         streaming.item.text = ev.text;
         streaming.item.streaming = false;
-        streamingReasoningByStep.delete(ev.step);
+        streamingReasoningByKey.delete(streamKey);
       } else {
-        const phase = currentPhase ?? ensurePhase("inspect");
-        phase.entries.push({
+        const container = resolveContainer(ev.agentId);
+        container.pushEntry({
           kind: "reasoning",
           id: `reason-${ev.seq}`,
           step: ev.step,
           text: ev.text,
           streaming: false,
         });
-        phase.reasoningCount += 1;
+        container.phase.reasoningCount += 1;
       }
       continue;
     }
 
     if (ev.type === "assistant_text_delta") {
-      const existing = streamingAssistantByStep.get(ev.step);
+      const streamKey = `${ev.agentId ?? "root"}:${ev.step}`;
+      const existing = streamingAssistantByKey.get(streamKey);
       if (existing) {
         existing.item.text += ev.delta;
       } else {
-        const phase = currentPhase ?? ensurePhase("inspect");
+        const container = resolveContainer(ev.agentId);
         const item: AssistantTraceItem = {
           kind: "assistant",
-          id: `text-step-${ev.step}-${ev.seq}`,
+          id: `text-${ev.agentId ?? "root"}-${ev.step}-${ev.seq}`,
           step: ev.step,
           text: ev.delta,
           streaming: true,
         };
-        phase.entries.push(item);
-        streamingAssistantByStep.set(ev.step, { phase, item });
+        container.pushEntry(item);
+        streamingAssistantByKey.set(streamKey, { item });
       }
       continue;
     }
 
     if (ev.type === "assistant_text") {
-      const streaming = streamingAssistantByStep.get(ev.step);
+      const streamKey = `${ev.agentId ?? "root"}:${ev.step}`;
+      const streaming = streamingAssistantByKey.get(streamKey);
       if (streaming) {
         streaming.item.text = ev.text;
         streaming.item.streaming = false;
-        streamingAssistantByStep.delete(ev.step);
+        streamingAssistantByKey.delete(streamKey);
       } else {
-        const phase = currentPhase ?? ensurePhase("inspect");
-        phase.entries.push({
+        const container = resolveContainer(ev.agentId);
+        container.pushEntry({
           kind: "assistant",
           id: `text-${ev.seq}`,
           step: ev.step,
@@ -390,8 +522,8 @@ function buildPhaseGroups(
     }
 
     if (ev.type === "compaction") {
-      const phase = currentPhase ?? ensurePhase("inspect");
-      phase.entries.push({
+      const container = resolveContainer(ev.agentId);
+      container.pushEntry({
         kind: "compaction",
         id: `compact-${ev.seq}`,
         step: ev.step,
@@ -406,8 +538,8 @@ function buildPhaseGroups(
     }
 
     if (ev.type === "retry") {
-      const phase = currentPhase ?? ensurePhase("inspect");
-      phase.entries.push({
+      const container = resolveContainer(ev.agentId);
+      container.pushEntry({
         kind: "retry",
         id: `retry-${ev.seq}`,
         step: ev.step,
@@ -423,7 +555,7 @@ function buildPhaseGroups(
       if (ev.toolName === "update_progress" || ev.toolName === "update_plan") {
         continue;
       }
-      const phase = currentPhase ?? ensurePhase("inspect");
+      const container = resolveContainer(ev.agentId);
       const item: ToolTraceItem = {
         kind: "tool",
         id: ev.toolCallId,
@@ -432,19 +564,26 @@ function buildPhaseGroups(
         input: ev.input,
         liveOutput: "",
       };
-      phase.entries.push(item);
-      phase.toolCount += 1;
-      phase.hasRunning = true;
+      container.pushEntry(item);
+      container.phase.toolCount += 1;
+      if (container.subagent) {
+        container.subagent.toolCount += 1;
+      }
+      container.phase.hasRunning = true;
       totalToolCalls += 1;
       if (
         ev.toolName === "exec_command" ||
         ev.toolName === "write_stdin" ||
         ev.toolName === "run_python"
       ) {
-        phase.execCount += 1;
+        container.phase.execCount += 1;
         totalExecCalls += 1;
       }
-      toolIndex.set(ev.toolCallId, { phase, item });
+      toolIndex.set(ev.toolCallId, {
+        phase: container.phase,
+        subagent: container.subagent,
+        item,
+      });
       continue;
     }
 
@@ -492,6 +631,7 @@ function buildPhaseGroups(
           ev.toolName === "run_python") &&
         outputObj !== null &&
         typeof outputObj.exitCode === "number" &&
+        typeof outputObj.sessionId !== "number" &&
         outputObj.exitCode !== 0;
       const isError = !ev.success || nonZeroExit;
 
@@ -501,41 +641,47 @@ function buildPhaseGroups(
           success: ev.success,
           output: ev.output,
         };
-        match.phase.totalDurationMs += ev.durationMs;
+        if (!match.subagent) {
+          match.phase.totalDurationMs += ev.durationMs;
+        }
         if (isError) {
           match.phase.hasError = true;
+          if (match.subagent) {
+            match.subagent.hasError = true;
+          }
         }
-        match.phase.hasRunning = match.phase.entries.some(
-          (entry) => entry.kind === "tool" && !entry.result
-        );
+        match.phase.hasRunning = computePhaseHasRunning(match.phase);
       }
     }
   }
 
-  return { phases, totalToolCalls, totalExecCalls, latestPlan };
+  return {
+    phases,
+    totalToolCalls,
+    totalExecCalls,
+    totalSubagents,
+    latestPlan,
+  };
 }
+
+type TraceBlockItem =
+  | ReasoningTraceItem
+  | ToolTraceItem
+  | CompactionTraceItem
+  | RetryTraceItem
+  | SubagentTraceItem;
 
 function splitRuns(entries: TraceEntry[]): Array<
   | {
       type: "trace";
-      items: Array<
-        | ReasoningTraceItem
-        | ToolTraceItem
-        | CompactionTraceItem
-        | RetryTraceItem
-      >;
+      items: TraceBlockItem[];
     }
   | { type: "assistant"; item: AssistantTraceItem }
 > {
   const blocks: Array<
     | {
         type: "trace";
-        items: Array<
-          | ReasoningTraceItem
-          | ToolTraceItem
-          | CompactionTraceItem
-          | RetryTraceItem
-        >;
+        items: TraceBlockItem[];
       }
     | { type: "assistant"; item: AssistantTraceItem }
   > = [];
@@ -644,7 +790,9 @@ function describeToolRow(tool: ToolTraceItem): {
     const sessionId = outputObj?.sessionId;
     const isError =
       !tool.result?.success ||
-      (typeof exitCode === "number" && exitCode !== 0);
+      (typeof exitCode === "number" &&
+        typeof sessionId !== "number" &&
+        exitCode !== 0);
     const statusDesc =
       typeof sessionId === "number"
         ? `常驻会话 #${sessionId}`
@@ -729,6 +877,101 @@ function describeToolRow(tool: ToolTraceItem): {
       description: [dims, formatDuration(tool.result?.durationMs ?? 0)]
         .filter(Boolean)
         .join(" · "),
+      status: tool.result?.success ? undefined : "error",
+    };
+  }
+
+  if (tool.toolName === "spawn_agent") {
+    const nick =
+      typeof outputObj?.nickname === "string" ? outputObj.nickname : null;
+    if (running) {
+      return {
+        title: "正在启动子智能体 (spawn_agent)",
+        status: "running",
+      };
+    }
+    return {
+      title: nick ? `启动子智能体：${nick}` : "启动子智能体 (spawn_agent)",
+      description: formatDuration(tool.result?.durationMs ?? 0),
+      status: tool.result?.success ? undefined : "error",
+    };
+  }
+
+  if (tool.toolName === "wait_agent") {
+    const targets = Array.isArray(inputObj?.targets)
+      ? inputObj.targets.map(String).join(", ")
+      : "子智能体";
+    if (running) {
+      return {
+        title: `正在等待子智能体返回：${targets}`,
+        status: "running",
+      };
+    }
+    const timedOut = outputObj?.timed_out === true;
+    const finishedCount = outputObj?.status
+      ? Object.keys(asRecord(outputObj.status) ?? {}).length
+      : 0;
+    return {
+      title: `同步子智能体结果：${targets}`,
+      description: [
+        timedOut ? "等待超时" : `收到 ${finishedCount} 个完成状态`,
+        formatDuration(tool.result?.durationMs ?? 0),
+      ].join(" · "),
+      status: tool.result?.success ? undefined : "error",
+    };
+  }
+
+  if (tool.toolName === "send_input") {
+    const target =
+      typeof inputObj?.target === "string" ? inputObj.target : "子智能体";
+    const interrupt = inputObj?.interrupt === true;
+    if (running) {
+      return {
+        title: `正在向子智能体 ${target} 发送${interrupt ? "中断重定向" : "追问"}指令`,
+        status: "running",
+      };
+    }
+    return {
+      title: `向子智能体发送指令：${target}`,
+      description: interrupt ? "中断并转向新指令" : "队列投递成功",
+      status: tool.result?.success ? undefined : "error",
+    };
+  }
+
+  if (tool.toolName === "close_agent") {
+    const target =
+      typeof inputObj?.target === "string" ? inputObj.target : "子智能体";
+    if (running) {
+      return { title: `正在关闭子智能体：${target}`, status: "running" };
+    }
+    return {
+      title: `关闭子智能体：${target}`,
+      description: "已释放并发槽位",
+      status: tool.result?.success ? undefined : "error",
+    };
+  }
+
+  if (tool.toolName === "resume_agent") {
+    const target =
+      typeof inputObj?.id === "string" ? inputObj.id : "子智能体";
+    if (running) {
+      return { title: `正在恢复子智能体：${target}`, status: "running" };
+    }
+    return {
+      title: `恢复已关闭子智能体：${target}`,
+      description: formatDuration(tool.result?.durationMs ?? 0),
+      status: tool.result?.success ? undefined : "error",
+    };
+  }
+
+  if (tool.toolName === "list_agents") {
+    const list = Array.isArray(outputObj?.agents) ? outputObj.agents.length : 0;
+    if (running) {
+      return { title: "正在查询子智能体列表", status: "running" };
+    }
+    return {
+      title: "查询子智能体状态列表",
+      description: `共 ${list} 个子智能体`,
       status: tool.result?.success ? undefined : "error",
     };
   }
@@ -948,7 +1191,7 @@ function ToolTraceRow({
       return (
         <div className="flex flex-col gap-2 rounded-xl border bg-muted/20 p-3">
           <div className="text-xs text-muted-foreground">
-            已作为多模态上下文直接载入主智能体视觉窗口（
+            已作为多模态上下文直接载入智能体视觉窗口（
             {tool.imageView?.path ?? displayPath}）
           </div>
           {previewUrl && (
@@ -1081,6 +1324,202 @@ function ReasoningTraceRow({
   );
 }
 
+function describeSubagentStatus(
+  subagent: SubagentTraceItem,
+  isTaskActive: boolean
+): {
+  label: string;
+  lineStatus?: "running" | "error";
+  errorMessage?: string;
+} {
+  const st = subagent.status;
+  if (st === "pending_init" || st === "running") {
+    return {
+      label: isTaskActive ? "并行核查中…" : "已停止",
+      lineStatus: isTaskActive ? "running" : undefined,
+    };
+  }
+  if (st === "interrupted") {
+    return { label: "已中断转向" };
+  }
+  if (st === "shutdown") {
+    return { label: "已完成并关闭" };
+  }
+  if (st === "not_found") {
+    return { label: "未找到", lineStatus: "error" };
+  }
+  if ("errored" in st) {
+    return {
+      label: "执行异常",
+      lineStatus: "error",
+      errorMessage: st.errored,
+    };
+  }
+  return {
+    label: "已完成汇报",
+  };
+}
+
+function SubagentTraceRow({
+  taskId,
+  subagent,
+  isTaskActive,
+}: {
+  taskId: string;
+  subagent: SubagentTraceItem;
+  isTaskActive: boolean;
+}) {
+  const statusInfo = describeSubagentStatus(subagent, isTaskActive);
+  const [userOpen, setUserOpen] = React.useState<boolean | null>(null);
+  const isRunning = statusInfo.lineStatus === "running";
+  const open = userOpen ?? isRunning;
+
+  const descParts: string[] = [statusInfo.label];
+  if (subagent.toolCount > 0) {
+    descParts.push(`${subagent.toolCount} 次工具`);
+  }
+  if (subagent.durationMs > 0) {
+    descParts.push(formatDuration(subagent.durationMs));
+  }
+
+  const childBlocks = splitRuns(subagent.entries);
+
+  return (
+    <TraceCollapsible
+      open={open}
+      onOpenChange={(nextOpen) => setUserOpen(nextOpen)}
+    >
+      <TraceCollapsibleTrigger>
+        <TraceLine status={statusInfo.lineStatus}>
+          <TraceIcon>
+            <BotIcon />
+          </TraceIcon>
+          <TraceTitle className="font-medium text-foreground">
+            子智能体 {subagent.nickname}
+          </TraceTitle>
+          <TraceDescription>{descParts.join(" · ")}</TraceDescription>
+        </TraceLine>
+      </TraceCollapsibleTrigger>
+      <TraceCollapsibleContent>
+        <div className="flex flex-col gap-2.5 rounded-xl border bg-muted/15 p-3">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+            <Badge variant="outline" className="font-mono">
+              {subagent.id.slice(0, 8)}
+            </Badge>
+            {subagent.forkContext && (
+              <Badge variant="outline">fork_context</Badge>
+            )}
+          </div>
+
+          <div className="text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">
+            <span className="font-medium text-foreground">委派任务：</span>
+            {subagent.promptPreview}
+          </div>
+
+          {childBlocks.length > 0 && (
+            <div className="flex flex-col gap-2.5 pt-1">
+              {childBlocks.map((block, bIdx) => {
+                if (block.type === "assistant") {
+                  return (
+                    <div
+                      key={block.item.id}
+                      className="rounded-lg border bg-background px-3 py-2 text-xs leading-relaxed text-foreground whitespace-pre-wrap"
+                    >
+                      {block.item.text}
+                    </div>
+                  );
+                }
+
+                return (
+                  <Trace key={`sub-run-${bIdx}`}>
+                    {block.items.map((item) => {
+                      if (item.kind === "reasoning") {
+                        return (
+                          <ReasoningTraceRow
+                            key={item.id}
+                            item={item}
+                            isTaskActive={isTaskActive}
+                          />
+                        );
+                      }
+                      if (item.kind === "compaction") {
+                        return (
+                          <TraceCollapsible key={item.id}>
+                            <TraceCollapsibleTrigger>
+                              <TraceLine>
+                                <TraceIcon>
+                                  <Minimize2Icon />
+                                </TraceIcon>
+                                <TraceTitle>
+                                  子智能体检查点压缩
+                                </TraceTitle>
+                                <TraceDescription>
+                                  {formatTokens(item.beforeTokens)} → 约{" "}
+                                  {formatTokens(item.afterTokensEstimate)}
+                                </TraceDescription>
+                              </TraceLine>
+                            </TraceCollapsibleTrigger>
+                            <TraceCollapsibleContent>
+                              <div className="text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">
+                                {item.summaryPreview}
+                              </div>
+                            </TraceCollapsibleContent>
+                          </TraceCollapsible>
+                        );
+                      }
+                      if (item.kind === "retry") {
+                        return (
+                          <TraceLine key={item.id}>
+                            <TraceIcon>
+                              <RefreshCwIcon />
+                            </TraceIcon>
+                            <TraceTitle>
+                              自动退避重试 ({item.attempt}/{item.maxAttempts})
+                            </TraceTitle>
+                            <TraceDescription>{item.reason}</TraceDescription>
+                          </TraceLine>
+                        );
+                      }
+                      if (item.kind === "subagent") {
+                        return (
+                          <SubagentTraceRow
+                            key={item.id}
+                            taskId={taskId}
+                            subagent={item}
+                            isTaskActive={isTaskActive}
+                          />
+                        );
+                      }
+                      return (
+                        <ToolTraceRow
+                          key={item.id}
+                          taskId={taskId}
+                          tool={item}
+                        />
+                      );
+                    })}
+                  </Trace>
+                );
+              })}
+            </div>
+          )}
+
+          {statusInfo.errorMessage && (
+            <CodeBlock size="sm" variant="destructive">
+              <CodeBlockHeader>
+                <CodeBlockTitle>子智能体错误</CodeBlockTitle>
+              </CodeBlockHeader>
+              <CodeBlockContent wrap className="max-h-40">
+                {statusInfo.errorMessage}
+              </CodeBlockContent>
+            </CodeBlock>
+          )}
+        </div>
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
+  );
+}
+
 export function AgentTrace({
   meta,
   events,
@@ -1088,7 +1527,13 @@ export function AgentTrace({
   meta: TaskMeta;
   events: AgentEvent[];
 }) {
-  const { phases, totalToolCalls, totalExecCalls, latestPlan } = React.useMemo(
+  const {
+    phases,
+    totalToolCalls,
+    totalExecCalls,
+    totalSubagents,
+    latestPlan,
+  } = React.useMemo(
     () =>
       buildPhaseGroups(
         events,
@@ -1143,6 +1588,11 @@ export function AgentTrace({
           <Badge variant="outline">{totalToolCalls} 次工具调用</Badge>
           {totalExecCalls > 0 && (
             <Badge variant="secondary">{totalExecCalls} 次沙箱命令</Badge>
+          )}
+          {totalSubagents > 0 && (
+            <Badge variant="secondary">
+              {totalSubagents} 个并行子智能体
+            </Badge>
           )}
           {meta.sandboxMode && (
             <Badge variant="outline" className="font-mono">
@@ -1308,6 +1758,9 @@ export function AgentTrace({
                       : undefined;
 
                   const summaryParts: string[] = [];
+                  if (phase.subagentCount > 0) {
+                    summaryParts.push(`${phase.subagentCount} 个子智能体`);
+                  }
                   if (phase.toolCount > 0) {
                     summaryParts.push(`${phase.toolCount} 次工具`);
                   }
@@ -1373,6 +1826,17 @@ export function AgentTrace({
                                           <ReasoningTraceRow
                                             key={item.id}
                                             item={item}
+                                            isTaskActive={isTaskActive}
+                                          />
+                                        );
+                                      }
+
+                                      if (item.kind === "subagent") {
+                                        return (
+                                          <SubagentTraceRow
+                                            key={item.id}
+                                            taskId={meta.id}
+                                            subagent={item}
                                             isTaskActive={isTaskActive}
                                           />
                                         );

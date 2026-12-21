@@ -1,4 +1,10 @@
+import type { AgentStatus } from "@/lib/agent/multi-agent/types";
 import type { ModelProfileId, ThinkingLevel } from "@/lib/config/env";
+
+export interface SubAgentEventAttribution {
+  agentId?: string;
+  agentNickname?: string;
+}
 
 export type TaskStatus = "queued" | "running" | "completed" | "failed";
 
@@ -108,44 +114,44 @@ export type AgentEventPayload =
       stage: TaskStage;
       message: string;
     }
-  | {
+  | ({
       type: "step_start";
       step: number;
-    }
-  | {
+    } & SubAgentEventAttribution)
+  | ({
       type: "reasoning_delta";
       step: number;
       delta: string;
-    }
-  | {
+    } & SubAgentEventAttribution)
+  | ({
       type: "reasoning";
       step: number;
       text: string;
-    }
-  | {
+    } & SubAgentEventAttribution)
+  | ({
       type: "assistant_text_delta";
       step: number;
       delta: string;
-    }
-  | {
+    } & SubAgentEventAttribution)
+  | ({
       type: "assistant_text";
       step: number;
       text: string;
-    }
-  | {
+    } & SubAgentEventAttribution)
+  | ({
       type: "tool_call";
       step: number;
       toolCallId: string;
       toolName: string;
       input: unknown;
-    }
-  | {
+    } & SubAgentEventAttribution)
+  | ({
       type: "exec_output_delta";
       step: number;
       toolCallId: string;
       chunk: string;
-    }
-  | {
+    } & SubAgentEventAttribution)
+  | ({
       type: "tool_result";
       step: number;
       toolCallId: string;
@@ -153,20 +159,20 @@ export type AgentEventPayload =
       durationMs: number;
       success: boolean;
       output: unknown;
-    }
+    } & SubAgentEventAttribution)
   | {
       type: "plan_update";
       step: number;
       explanation?: string;
       plan: PlanStepItem[];
     }
-  | {
+  | ({
       type: "patch_applied";
       step: number;
       toolCallId: string;
       files: PatchAppliedFileSummary[];
-    }
-  | {
+    } & SubAgentEventAttribution)
+  | ({
       type: "image_view";
       step: number;
       toolCallId: string;
@@ -175,24 +181,24 @@ export type AgentEventPayload =
       width?: number;
       height?: number;
       mediaType: string;
-    }
-  | {
+    } & SubAgentEventAttribution)
+  | ({
       type: "retry";
       step: number;
       attempt: number;
       maxAttempts: number;
       delayMs: number;
       reason: string;
-    }
-  | {
+    } & SubAgentEventAttribution)
+  | ({
       type: "context_usage";
       step: number;
       inputTokens: number;
       contextWindow: number;
       totalTokens: number;
       estimated: boolean;
-    }
-  | {
+    } & SubAgentEventAttribution)
+  | ({
       type: "compaction";
       step: number;
       beforeTokens: number;
@@ -201,6 +207,23 @@ export type AgentEventPayload =
       compactedMessages: number;
       keptMessages: number;
       summaryPreview: string;
+    } & SubAgentEventAttribution)
+  | {
+      type: "subagent_spawned";
+      agentId: string;
+      parentAgentId?: string;
+      nickname: string;
+      depth: number;
+      forkContext: boolean;
+      promptPreview: string;
+    }
+  | {
+      type: "subagent_status";
+      agentId: string;
+      nickname: string;
+      status: AgentStatus;
+      stepsDone: number;
+      durationMs: number;
     }
   | {
       type: "report_ready";

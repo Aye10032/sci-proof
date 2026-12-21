@@ -149,6 +149,22 @@ export function getAgentMaxSteps(): number {
   return parsePositiveInt(process.env.AGENT_MAX_STEPS, 40, 5);
 }
 
+export function getSubAgentMaxSteps(): number {
+  return parsePositiveInt(process.env.SUBAGENT_MAX_STEPS, 20, 4);
+}
+
+export function getAgentMaxDepth(): number {
+  return parsePositiveInt(process.env.AGENT_MAX_DEPTH, 1, 0);
+}
+
+export function getAgentMaxThreads(): number {
+  return parsePositiveInt(
+    process.env.AGENT_MAX_THREADS ?? process.env.AGENT_MAX_CONCURRENCY,
+    6,
+    1
+  );
+}
+
 export function getContextCompactThreshold(): number {
   const raw = process.env.CONTEXT_COMPACT_THRESHOLD?.trim();
   if (!raw) return 0.75;

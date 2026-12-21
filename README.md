@@ -10,6 +10,9 @@ SciProof 是一个基于 **Next.js 16 + Vercel AI SDK v7 + Codex 架构智能体
   - **`view_image`（原生多模态上下文注入）**：将工作区插图（含 `.tif`/`.tiff`/`.bmp` 自动归一化转换）直接注入主智能体对话历史进行视觉交叉核验；若所用模型不支持视觉输入，自动无感降级为 Python 定量图像分析。
   - **`update_plan`（动态任务步骤清单）**：智能体根据论文材料动态规划与勾选审查步骤，前端通过 SSE 实时追踪。
   - **`publish_report`（编译器级 Schema 校验与独立图表内嵌）**：对 `work/report-data.json` 执行严格 Zod Schema 校验（不合规字段直接退回模型自愈修补），并将 `matplotlib` / `Pillow` 生成的重算对比图与取证标注图以 Base64 内嵌进单文件 `report.html`，离线下载即可完整查看与打印导出 PDF。
+- **Codex 原生多智能体按需并行协作（`spawn_agent` / `send_input` / `wait_agent` / `resume_agent` / `close_agent`）**：
+  - 严格对齐 `codex-rs` 默认多智能体机制（无额外自定义角色，子智能体直接继承父线程相同的系统指令、工作区目录与沙箱工具，自动分配 `agent_names.txt` 昵称，默认 `AGENT_MAX_DEPTH=1`、`AGENT_MAX_THREADS=6`），支持 `fork_context` 历史分叉与 `<subagent_notification>` 异步完成回传。
+  - **自主判断、绝不强制**：对于简单或紧耦合任务直接在主线程本地完成；当遇到多个可并行的独立核查子任务时，智能体可按需并行 `spawn_agent`，前端执行轨迹支持折叠查看各子智能体的实时思考与工具输出。
 - **双层对称头尾截断与 Checkpoint Compaction**：
   - 子进程输出经 `HeadTailBuffer`（1 MiB 对称 50%/50% 头尾环形缓冲）采集防内存溢出，再按模型 Token 预算执行 UTF-8 安全居中截断。
   - 上下文接近模型窗口阈值（`CONTEXT_COMPACT_THRESHOLD`，默认 `0.75`）或遭遇窗口溢出时，自动触发 Codex Memento 风格检查点交接压缩，重注入最新 `<environment_context>`（含 `work/` 已有产物与当前计划进度），并具备压缩溢出逐条剥离自愈能力。
