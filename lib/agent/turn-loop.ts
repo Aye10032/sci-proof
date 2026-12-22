@@ -656,6 +656,7 @@ export async function runCodexTurnLoop(
 
       if (!isSubAgent) {
         if (
+          Number.isFinite(maxSteps) &&
           !reportPublished &&
           !budgetReminderInjected &&
           maxSteps >= 8 &&
@@ -670,6 +671,7 @@ export async function runCodexTurnLoop(
           });
         }
       } else if (
+        Number.isFinite(maxSteps) &&
         !budgetReminderInjected &&
         maxSteps >= 6 &&
         step >= maxSteps - 1

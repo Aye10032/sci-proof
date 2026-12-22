@@ -150,12 +150,28 @@ export function getMaxConcurrentTasks(): number {
   return parsePositiveInt(process.env.MAX_CONCURRENT_TASKS, 1, 1);
 }
 
+function parseMaxSteps(raw: string | undefined, min = 1): number {
+  if (!raw?.trim()) return Infinity;
+  const lower = raw.trim().toLowerCase();
+  if (
+    lower === "inf" ||
+    lower === "infinity" ||
+    lower === "unlimited" ||
+    lower === "0"
+  ) {
+    return Infinity;
+  }
+  const parsed = Number.parseInt(lower, 10);
+  if (!Number.isFinite(parsed) || parsed < min) return Infinity;
+  return parsed;
+}
+
 export function getAgentMaxSteps(): number {
-  return parsePositiveInt(process.env.AGENT_MAX_STEPS, 40, 5);
+  return parseMaxSteps(process.env.AGENT_MAX_STEPS, 5);
 }
 
 export function getSubAgentMaxSteps(): number {
-  return parsePositiveInt(process.env.SUBAGENT_MAX_STEPS, 20, 4);
+  return parseMaxSteps(process.env.SUBAGENT_MAX_STEPS, 4);
 }
 
 export function getAgentMaxDepth(): number {
