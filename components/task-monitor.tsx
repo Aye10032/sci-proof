@@ -45,6 +45,7 @@ import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { removeRecentTask } from "@/lib/storage/recent-tasks";
 import { resolveTaskDisplayTitle } from "@/lib/storage/task-title";
 import type { AgentEvent, TaskMeta, TaskStage } from "@/lib/storage/types";
 import { cn } from "@/lib/utils";
@@ -148,6 +149,9 @@ export function TaskMonitor({ taskId }: { taskId: string }) {
           cache: "no-store",
         });
         if (!res.ok) {
+          if (res.status === 404 || res.status === 410) {
+            removeRecentTask(taskId);
+          }
           const errJson = (await res.json().catch(() => ({}))) as {
             error?: string;
           };
@@ -377,7 +381,8 @@ export function TaskMonitor({ taskId }: { taskId: string }) {
       const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}`, {
         method: "DELETE",
       });
-      if (res.ok) {
+      if (res.ok || res.status === 404 || res.status === 410) {
+        removeRecentTask(taskId);
         router.push("/");
       } else {
         setDeleting(false);

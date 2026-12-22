@@ -64,69 +64,18 @@ import type {
   PublicAppConfig,
   ThinkingLevel,
 } from "@/lib/config/env";
+import {
+  clearRecentTasks as clearStoredRecentTasks,
+  getRecentTasksServerSnapshot,
+  getRecentTasksSnapshot,
+  patchRecentTaskTitles,
+  removeRecentTasks,
+  subscribeRecentTasks,
+  upsertRecentTask,
+  type RecentTaskEntry,
+} from "@/lib/storage/recent-tasks";
 import { deriveTitleFromUploadNames } from "@/lib/storage/task-title";
 import { cn } from "@/lib/utils";
-
-interface RecentTaskEntry {
-  id: string;
-  title?: string;
-  createdAt: string;
-  expiresAt: string;
-  modelLabel: string;
-  fileCount: number;
-  hasGuidelines: boolean;
-}
-
-const RECENT_TASKS_KEY = "sciproof_recent_tasks";
-const RECENT_TASKS_EVENT = "sciproof:recent-tasks";
-const EMPTY_RECENT_TASKS: RecentTaskEntry[] = [];
-
-let cachedRecentRaw: string | null = null;
-let cachedRecentList: RecentTaskEntry[] = EMPTY_RECENT_TASKS;
-
-function subscribeRecentTasks(onStoreChange: () => void): () => void {
-  if (typeof window === "undefined") return () => {};
-  const handler = () => onStoreChange();
-  window.addEventListener("storage", handler);
-  window.addEventListener(RECENT_TASKS_EVENT, handler);
-  return () => {
-    window.removeEventListener("storage", handler);
-    window.removeEventListener(RECENT_TASKS_EVENT, handler);
-  };
-}
-
-function getRecentTasksSnapshot(): RecentTaskEntry[] {
-  if (typeof window === "undefined") return EMPTY_RECENT_TASKS;
-  try {
-    const raw = window.localStorage.getItem(RECENT_TASKS_KEY);
-    if (raw === cachedRecentRaw) {
-      return cachedRecentList;
-    }
-    cachedRecentRaw = raw;
-    if (!raw) {
-      cachedRecentList = EMPTY_RECENT_TASKS;
-      return cachedRecentList;
-    }
-    const parsed = JSON.parse(raw) as RecentTaskEntry[];
-    const now = Date.now();
-    cachedRecentList = parsed
-      .filter(
-        (item) =>
-          item &&
-          typeof item.id === "string" &&
-          (!item.expiresAt || Date.parse(item.expiresAt) > now)
-      )
-      .slice(0, 8);
-    return cachedRecentList;
-  } catch {
-    cachedRecentList = EMPTY_RECENT_TASKS;
-    return cachedRecentList;
-  }
-}
-
-function getRecentTasksServerSnapshot(): RecentTaskEntry[] {
-  return EMPTY_RECENT_TASKS;
-}
 
 const THINKING_STOPS: Array<{
   value: ThinkingLevel;
@@ -281,61 +230,64 @@ export function AuditWorkbench({
     getRecentTasksSnapshot,
     getRecentTasksServerSnapshot
   );
-  const backfilledIdsRef = React.useRef<Set<string>>(new Set());
+  const syncedIdsRef = React.useRef<Set<string>>(new Set());
 
   React.useEffect(() => {
-    const missing = recentTasks.filter(
-      (item) => !item.title && !backfilledIdsRef.current.has(item.id)
+    const toCheck = recentTasks.filter(
+      (item) => !syncedIdsRef.current.has(item.id)
     );
-    if (missing.length === 0) return;
-    for (const item of missing) {
-      backfilledIdsRef.current.add(item.id);
+    if (toCheck.length === 0) return;
+    for (const item of toCheck) {
+      syncedIdsRef.current.add(item.id);
     }
 
     let active = true;
     void Promise.all(
-      missing.map(async (item) => {
+      toCheck.map(async (item) => {
         try {
+          if (!item.title) {
+            const res = await fetch(
+              `/api/tasks/${encodeURIComponent(item.id)}`,
+              { cache: "no-store" }
+            );
+            if (res.status === 404 || res.status === 410) {
+              return { id: item.id, deleted: true as const };
+            }
+            if (!res.ok) return null;
+            const data = (await res.json()) as { meta?: { title?: string } };
+            const title = data.meta?.title?.trim();
+            return title ? { id: item.id, title } : null;
+          }
+
           const res = await fetch(`/api/tasks/${encodeURIComponent(item.id)}`, {
+            method: "HEAD",
             cache: "no-store",
           });
-          if (!res.ok) return null;
-          const data = (await res.json()) as { meta?: { title?: string } };
-          const title = data.meta?.title?.trim();
-          return title ? { id: item.id, title } : null;
+          if (res.status === 404 || res.status === 410) {
+            return { id: item.id, deleted: true as const };
+          }
+          return null;
         } catch {
           return null;
         }
       })
     ).then((results) => {
       if (!active) return;
-      const found = new Map<string, string>();
+      const deletedIds: string[] = [];
+      const foundTitles = new Map<string, string>();
       for (const r of results) {
-        if (r) found.set(r.id, r.title);
-      }
-      if (found.size === 0) return;
-      try {
-        const raw = window.localStorage.getItem(RECENT_TASKS_KEY);
-        if (!raw) return;
-        const parsed = JSON.parse(raw) as RecentTaskEntry[];
-        let changed = false;
-        const updated = parsed.map((entry) => {
-          const nextTitle = found.get(entry.id);
-          if (nextTitle && !entry.title) {
-            changed = true;
-            return { ...entry, title: nextTitle };
-          }
-          return entry;
-        });
-        if (changed) {
-          window.localStorage.setItem(
-            RECENT_TASKS_KEY,
-            JSON.stringify(updated)
-          );
-          window.dispatchEvent(new Event(RECENT_TASKS_EVENT));
+        if (!r) continue;
+        if ("deleted" in r && r.deleted) {
+          deletedIds.push(r.id);
+        } else if ("title" in r && r.title) {
+          foundTitles.set(r.id, r.title);
         }
-      } catch {
-        // Ignore storage errors.
+      }
+      if (deletedIds.length > 0) {
+        removeRecentTasks(deletedIds);
+      }
+      if (foundTitles.size > 0) {
+        patchRecentTaskTitles(foundTitles);
       }
     });
 
@@ -488,16 +440,7 @@ export function AuditWorkbench({
           fileCount: json.meta.files.length,
           hasGuidelines: json.meta.hasJournalGuidelines,
         };
-        try {
-          const next = [
-            entry,
-            ...recentTasks.filter((t) => t.id !== entry.id),
-          ].slice(0, 8);
-          window.localStorage.setItem(RECENT_TASKS_KEY, JSON.stringify(next));
-          window.dispatchEvent(new Event(RECENT_TASKS_EVENT));
-        } catch {
-          // Ignore storage errors.
-        }
+        upsertRecentTask(entry);
       }
 
       router.push(`/tasks/${json.taskId}`);
@@ -508,12 +451,7 @@ export function AuditWorkbench({
   };
 
   const clearRecentTasks = () => {
-    try {
-      window.localStorage.removeItem(RECENT_TASKS_KEY);
-      window.dispatchEvent(new Event(RECENT_TASKS_EVENT));
-    } catch {
-      // Ignore storage errors.
-    }
+    clearStoredRecentTasks();
   };
 
   return (

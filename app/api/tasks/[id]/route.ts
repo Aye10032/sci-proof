@@ -12,6 +12,28 @@ import {
   validateTaskId,
 } from "@/lib/storage/workspace";
 
+export async function HEAD(
+  _request: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  const { id } = await context.params;
+  if (!validateTaskId(id)) {
+    return new NextResponse(null, { status: 400 });
+  }
+
+  const meta = await readTaskMeta(id);
+  if (!meta) {
+    return new NextResponse(null, { status: 404 });
+  }
+
+  if (isTaskExpired(meta)) {
+    await deleteTask(id);
+    return new NextResponse(null, { status: 410 });
+  }
+
+  return new NextResponse(null, { status: 200 });
+}
+
 export async function GET(
   _request: Request,
   context: { params: Promise<{ id: string }> }
