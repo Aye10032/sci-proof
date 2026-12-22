@@ -45,6 +45,7 @@ export interface PublicAppConfig {
   retentionDays: number;
   maxUploadMb: number;
   compactThreshold: number;
+  subAgentsAvailable: boolean;
 }
 
 const PLACEHOLDER_KEYS = new Set([
@@ -235,5 +236,6 @@ export function getPublicAppConfig(): PublicAppConfig {
     retentionDays: getRetentionDays(),
     maxUploadMb: getMaxUploadMb(),
     compactThreshold: getContextCompactThreshold(),
+    subAgentsAvailable: getAgentMaxDepth() > 0,
   };
 }

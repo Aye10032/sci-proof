@@ -167,6 +167,7 @@ export interface CreateTaskWorkspaceInput {
   modelLabel: string;
   modelName: string;
   thinkingLevel: ThinkingLevel;
+  fastMode?: boolean;
   contextWindow: number;
 }
 
@@ -303,6 +304,7 @@ export async function createTaskWorkspace(
       modelLabel: input.modelLabel,
       modelName: input.modelName,
       thinkingLevel: input.thinkingLevel,
+      fastMode: Boolean(input.fastMode),
       contextWindow: input.contextWindow,
       compactionCount: 0,
       hasJournalGuidelines,

@@ -12,6 +12,7 @@ import type { TaskMeta } from "@/lib/storage/types";
 
 export interface BuildSystemPromptOptions {
   isSubAgent?: boolean;
+  enableMultiAgent?: boolean;
 }
 
 export function buildSystemPrompt(
@@ -19,6 +20,7 @@ export function buildSystemPrompt(
   options?: BuildSystemPromptOptions
 ): string {
   const isSubAgent = Boolean(options?.isSubAgent);
+  const enableMultiAgent = Boolean(options?.enableMultiAgent);
   const skillsSection = renderRelevantAuditSkills(meta);
   const journalFieldGuidance = meta.hasJournalGuidelines
     ? `- \`journalCompliance\`（**必填**，因用户已提交 \`guidelines.txt\`）：包含 \`targetGuidelinesSummary\`、\`overallStatus\`（\`"compliant" | "minor_revisions" | "major_revisions"\`）及 \`items\` 数组（每项含 \`requirement\`、\`category\`、\`status\` [\`"pass" | "warning" | "fail" | "manual_check"\`]、\`currentManuscriptState\`、\`suggestion\`）。`
@@ -67,7 +69,11 @@ export function buildSystemPrompt(
 3. **高效使用工具原语**：
    - 搜索纯文本或定位关键词时，优先在 \`exec_command\` 中使用 \`rg\` 或 \`rg --files\`。
    - 分析复杂或多 Sheet 数据集时，可在 \`work/\` 下编写结构清晰的 Python 脚本运行，或通过 \`exec_command(cmd="python3 -i -u", yield_time_ms=1500)\` 启动常驻 Python REPL 并用 \`write_stdin\` 连续交互计算，避免反复加载大型工作簿。
-   - 尽可能并行发起互不依赖的只读探查或独立子任务调用；所有智能体共享同一工作区目录（\`input/\` 只读，\`work/\` 可写），并行写入 \`work/\` 时应使用不重叠的文件路径以免相互覆盖。
+   - ${
+     enableMultiAgent
+       ? "尽可能并行发起互不依赖的只读探查或独立子任务调用；所有智能体共享同一工作区目录（`input/` 只读，`work/` 可写），并行写入 `work/` 时应使用不重叠的文件路径以免相互覆盖。"
+       : "尽可能并行发起互不依赖的只读探查工具调用；全部核查与报告构建均由你本人独立端到端完成，确保上下文连贯与数据核对精准。"
+   }
    - 严禁修改只读证据目录 \`input/\`（沙箱已强制只读保护）；所有提取产物、脚本、可视化对比图表与输出文件统一写入 \`work/\`。
 4. **全程使用简体中文**：所有分析结论与输出字段统一使用专业、严谨、客观的简体中文。
 ${planSection}

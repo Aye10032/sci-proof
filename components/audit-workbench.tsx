@@ -20,6 +20,7 @@ import {
   Trash2Icon,
   UploadCloudIcon,
   XIcon,
+  ZapIcon,
 } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -51,6 +52,7 @@ import { Separator } from "@/components/ui/separator";
 import { Slider } from "@/components/ui/slider";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
+import { Toggle } from "@/components/ui/toggle";
 import {
   Tooltip,
   TooltipContent,
@@ -224,6 +226,7 @@ export function AuditWorkbench({
   const [thinkingLevel, setThinkingLevel] = React.useState<ThinkingLevel>(
     config.models[initialModel].defaultThinking
   );
+  const [fastMode, setFastMode] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [queueStatus, setQueueStatus] = React.useState<QueueSummary>(
@@ -445,6 +448,7 @@ export function AuditWorkbench({
       const formData = new FormData();
       formData.append("modelProfile", modelProfile);
       formData.append("thinkingLevel", thinkingLevel);
+      formData.append("fastMode", String(fastMode && config.subAgentsAvailable));
       formData.append("journalGuidelines", journalGuidelines);
       for (const file of files) {
         formData.append("files", file);
@@ -852,6 +856,32 @@ export function AuditWorkbench({
                     />
                   </div>
                 </div>
+
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Toggle
+                        variant="outline"
+                        size="sm"
+                        pressed={fastMode && config.subAgentsAvailable}
+                        disabled={!config.subAgentsAvailable}
+                        onPressedChange={(pressed) => setFastMode(pressed)}
+                        aria-label="切换 Fast 模式（并行子 Agent）"
+                        className="h-8 rounded-2xl px-3 aria-pressed:border-primary/40"
+                      />
+                    }
+                  >
+                    <ZapIcon data-icon="inline-start" />
+                    <span>Fast</span>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {!config.subAgentsAvailable
+                      ? "服务端已通过 AGENT_MAX_DEPTH=0 禁用子 Agent，无法开启 Fast 模式"
+                      : fastMode
+                        ? "Fast 模式已开启：允许派生并行子 Agent 加速审查（交接可能略微降低精准度）"
+                        : "Fast 模式已关闭：单 Agent 端到端独立审查，精准度更高；点击开启并行子 Agent"}
+                  </TooltipContent>
+                </Tooltip>
               </div>
 
               <Button

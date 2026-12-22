@@ -3,6 +3,7 @@ import path from "node:path";
 import { generateText, Output, type LanguageModel } from "ai";
 
 import { TurnDiffTracker } from "@/lib/agent/diff-tracker";
+import { getAgentMaxDepth } from "@/lib/config/env";
 import {
   createModelForProfile,
   resolveReasoningOption,
@@ -283,11 +284,15 @@ export async function startTaskExecution(taskId: string): Promise<void> {
       queueAhead: undefined,
     });
 
+    const fastMode = Boolean(meta.fastMode) && getAgentMaxDepth() > 0;
+    const maxDepth = fastMode ? getAgentMaxDepth() : 0;
+    const modeLabel = fastMode ? "Fast 模式（并行子 Agent）" : "标准模式（单 Agent）";
+
     await appendTaskEvent(taskId, {
       type: "status",
       status: "running",
       stage: "inspect",
-      message: `已启动审查引擎（${meta.modelLabel} · ${meta.modelName} · Thinking: ${meta.thinkingLevel} · ${sandboxLabel}）`,
+      message: `已启动审查引擎（${meta.modelLabel} · ${meta.modelName} · Thinking: ${meta.thinkingLevel} · ${modeLabel} · ${sandboxLabel}）`,
     });
 
     const outcome = await runCodexTurnLoop({
@@ -299,6 +304,7 @@ export async function startTaskExecution(taskId: string): Promise<void> {
       execManager,
       diffTracker,
       abortSignal: controller.signal,
+      maxDepth,
     });
 
     if (controller.signal.aborted) {

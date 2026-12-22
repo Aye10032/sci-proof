@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 
 import { enqueueTask, getQueueSummary } from "@/lib/agent/scheduler";
 import {
+  getAgentMaxDepth,
   getMaxUploadBytes,
   getMaxUploadMb,
   getModelProfileConfig,
@@ -45,6 +46,10 @@ export async function POST(request: Request) {
       formData.get("thinkingLevel"),
       modelConfig.defaultThinking
     );
+
+    const rawFastMode = formData.get("fastMode");
+    const fastMode =
+      getAgentMaxDepth() > 0 && (rawFastMode === "true" || rawFastMode === "1");
 
     const rawGuidelines = formData.get("journalGuidelines");
     const journalGuidelines =
@@ -91,6 +96,7 @@ export async function POST(request: Request) {
       modelLabel: modelConfig.label,
       modelName: modelConfig.modelName,
       thinkingLevel,
+      fastMode,
       contextWindow: modelConfig.contextWindow,
     });
 

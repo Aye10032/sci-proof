@@ -175,6 +175,11 @@ export async function runCodexTurnLoop(
   const isSubAgent = Boolean(subCtx);
 
   const maxSteps = isSubAgent ? getSubAgentMaxSteps() : getAgentMaxSteps();
+  const effectiveMaxDepth = params.maxDepth ?? getAgentMaxDepth();
+  const callerDepth = subCtx ? subCtx.attribution.depth : 0;
+  const callerAgentId = subCtx ? subCtx.attribution.agentId : null;
+  const multiAgentEnabled =
+    effectiveMaxDepth > 0 && callerDepth + 1 <= effectiveMaxDepth;
   const compactThreshold = getContextCompactThreshold();
   const keepRecentExchanges = getContextKeepRecentExchanges();
 
@@ -207,7 +212,7 @@ export async function runCodexTurnLoop(
       taskId: params.taskId,
       defaultReasoning: params.reasoning,
       rootAbortSignal: params.abortSignal,
-      maxDepth: params.maxDepth ?? getAgentMaxDepth(),
+      maxDepth: effectiveMaxDepth,
       maxThreads: params.maxThreads ?? getAgentMaxThreads(),
       onRecordUsage: async (u, childMeta) => {
         globalUsageTracker.record(u, {
@@ -227,6 +232,7 @@ export async function runCodexTurnLoop(
           execManager: params.execManager,
           diffTracker: params.diffTracker,
           abortSignal: childInput.abortSignal,
+          maxDepth: effectiveMaxDepth,
           subagentContext: {
             attribution: childInput.attribution,
             initialMessages: childInput.messages,
@@ -249,9 +255,6 @@ export async function runCodexTurnLoop(
     });
     multiAgentController = manager;
   }
-
-  const callerDepth = subCtx ? subCtx.attribution.depth : 0;
-  const callerAgentId = subCtx ? subCtx.attribution.agentId : null;
 
   const subagentEventMeta: SubAgentEventAttribution = subCtx
     ? {
@@ -285,12 +288,14 @@ export async function runCodexTurnLoop(
         reportPublished = true;
       },
       subagent: subCtx?.attribution,
-      multiAgent: {
-        controller: multiAgentController,
-        callerAgentId,
-        callerDepth,
-        getParentMessages: () => messages,
-      },
+      multiAgent: multiAgentEnabled
+        ? {
+            controller: multiAgentController,
+            callerAgentId,
+            callerDepth,
+            getParentMessages: () => messages,
+          }
+        : undefined,
     });
 
     const toolDeclarations = router.toAiSdkToolDeclarations();
@@ -298,15 +303,17 @@ export async function runCodexTurnLoop(
     // children inherit parent base instructions (omitting root-only plan/report sections per `without_update_plan_instructions`).
     const systemInstructions = buildSystemPrompt(params.meta, {
       isSubAgent,
+      enableMultiAgent: multiAgentEnabled,
     });
 
     const initialEnvXml = await renderEnvironmentContextXml({
       taskDir: params.taskDir,
       meta: params.meta,
       execManager: params.execManager,
-      subagents: !isSubAgent
-        ? multiAgentController.listSnapshots()
-        : undefined,
+      subagents:
+        !isSubAgent && effectiveMaxDepth > 0
+          ? multiAgentController.listSnapshots()
+          : undefined,
     });
 
     let pinnedInitialUserPrompt: string;
@@ -358,9 +365,10 @@ export async function runCodexTurnLoop(
         taskDir: params.taskDir,
         meta: latestMeta,
         execManager: params.execManager,
-        subagents: !isSubAgent
-          ? multiAgentController.listSnapshots()
-          : undefined,
+        subagents:
+          !isSubAgent && effectiveMaxDepth > 0
+            ? multiAgentController.listSnapshots()
+            : undefined,
       });
 
       const compactResult = await compactMessagesIfNeeded({

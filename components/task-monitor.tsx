@@ -16,6 +16,7 @@ import {
   LayersIcon,
   Loader2Icon,
   Trash2Icon,
+  ZapIcon,
 } from "lucide-react";
 
 import { AgentTrace } from "@/components/agent-trace";
@@ -502,6 +503,14 @@ export function TaskMonitor({ taskId }: { taskId: string }) {
             {meta.modelName}
           </Badge>
           <Badge variant="outline">Thinking: {meta.thinkingLevel}</Badge>
+          {meta.fastMode ? (
+            <Badge variant="default">
+              <ZapIcon data-icon="inline-start" />
+              Fast · 并行子 Agent
+            </Badge>
+          ) : (
+            <Badge variant="outline">标准 · 单 Agent</Badge>
+          )}
           {typeof meta.compactionCount === "number" &&
             meta.compactionCount > 0 && (
               <Badge variant="secondary">

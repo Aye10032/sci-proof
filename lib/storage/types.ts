@@ -97,6 +97,7 @@ export interface TaskMeta {
   modelLabel: string;
   modelName: string;
   thinkingLevel: ThinkingLevel;
+  fastMode?: boolean;
   contextWindow: number;
   contextTokens?: number;
   contextEstimated?: boolean;
