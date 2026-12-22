@@ -77,21 +77,13 @@ import {
 import { deriveTitleFromUploadNames } from "@/lib/storage/task-title";
 import { cn } from "@/lib/utils";
 
+type UiThinkingLevel = "low" | "medium" | "high";
+
 const THINKING_STOPS: Array<{
-  value: ThinkingLevel;
+  value: UiThinkingLevel;
   label: string;
   hint: string;
 }> = [
-  {
-    value: "provider-default",
-    label: "默认",
-    hint: "沿用模型服务端默认推理策略",
-  },
-  {
-    value: "none",
-    label: "关闭",
-    hint: "快速响应，跳过深度思考",
-  },
   {
     value: "low",
     label: "低",
@@ -109,10 +101,17 @@ const THINKING_STOPS: Array<{
   },
 ];
 
-function thinkingLevelToIndex(level: ThinkingLevel): number {
-  if (level === "minimal") return 2;
+function normalizeUiThinkingLevel(level: ThinkingLevel): UiThinkingLevel {
+  if (level === "high") return "high";
+  if (level === "low" || level === "minimal" || level === "none") {
+    return "low";
+  }
+  return "medium";
+}
+
+function thinkingLevelToIndex(level: UiThinkingLevel): number {
   const idx = THINKING_STOPS.findIndex((stop) => stop.value === level);
-  return idx >= 0 ? idx : 3;
+  return idx >= 0 ? idx : 1;
 }
 
 function formatBytes(bytes: number): string {
@@ -172,8 +171,8 @@ export function AuditWorkbench({
   const [journalGuidelines, setJournalGuidelines] = React.useState("");
   const [modelProfile, setModelProfile] =
     React.useState<ModelProfileId>(initialModel);
-  const [thinkingLevel, setThinkingLevel] = React.useState<ThinkingLevel>(
-    config.models[initialModel].defaultThinking
+  const [thinkingLevel, setThinkingLevel] = React.useState<UiThinkingLevel>(
+    () => normalizeUiThinkingLevel(config.models[initialModel].defaultThinking)
   );
   const [fastMode, setFastMode] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
@@ -328,7 +327,8 @@ export function AuditWorkbench({
   );
 
   const thinkingIndex = thinkingLevelToIndex(thinkingLevel);
-  const activeThinking = THINKING_STOPS[thinkingIndex] ?? THINKING_STOPS[3];
+  const activeThinking = THINKING_STOPS[thinkingIndex] ?? THINKING_STOPS[1];
+  const isFastActive = fastMode && config.subAgentsAvailable;
 
   const appendFiles = React.useCallback((incoming: FileList | File[]) => {
     const list = Array.from(incoming);
@@ -357,7 +357,7 @@ export function AuditWorkbench({
   const handleModelValueChange = (next: ModelProfileId | null) => {
     if (!next) return;
     setModelProfile(next);
-    setThinkingLevel(config.models[next].defaultThinking);
+    setThinkingLevel(normalizeUiThinkingLevel(config.models[next].defaultThinking));
     setErrorMsg(null);
   };
 
@@ -692,31 +692,37 @@ export function AuditWorkbench({
               )}
             </CardContent>
 
-            <CardFooter className="flex flex-wrap items-center justify-between gap-3 border-t bg-muted/20">
-              <div className="flex flex-wrap items-center gap-3 sm:gap-4">
+            <CardFooter className="flex flex-wrap items-center justify-between gap-2.5 border-t bg-muted/20 md:flex-nowrap">
+              <div className="flex w-full flex-wrap items-center gap-2 md:w-auto md:min-w-0 md:flex-1 md:flex-nowrap">
                 <Select
                   items={modelSelectItems}
                   value={modelProfile}
                   onValueChange={handleModelValueChange}
                 >
                   <SelectTrigger
-                    size="sm"
                     aria-label="选择分析模型"
-                    className="w-auto min-w-44 max-w-64 bg-background ring-1 ring-border"
+                    className="w-auto max-w-full min-w-0 shrink bg-background ring-1 ring-border md:max-w-60"
                   >
-                    <SelectValue>
+                    <SelectValue className="min-w-0">
                       {(val: ModelProfileId | null) => {
                         const id = val ?? modelProfile;
                         const info = config.models[id];
                         const Icon = id === "local" ? CpuIcon : GlobeIcon;
                         return (
-                          <span className="flex min-w-0 items-center gap-1.5">
-                            <Icon className="text-muted-foreground" />
-                            <span className="truncate font-medium">
+                          <span
+                            className="flex min-w-0 flex-1 items-center gap-1.5"
+                            title={
+                              info.modelName
+                                ? `${info.label} · ${info.modelName}`
+                                : info.label
+                            }
+                          >
+                            <Icon className="shrink-0 text-muted-foreground" />
+                            <span className="max-w-24 shrink-0 truncate font-medium">
                               {info.label}
                             </span>
                             {info.modelName && (
-                              <span className="truncate font-mono text-xs text-muted-foreground">
+                              <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
                                 {info.modelName}
                               </span>
                             )}
@@ -766,7 +772,7 @@ export function AuditWorkbench({
                   </SelectContent>
                 </Select>
 
-                <div className="flex items-center gap-3 rounded-2xl border bg-background px-3 py-1">
+                <div className="flex h-8 shrink-0 items-center gap-2 rounded-2xl border bg-background px-2.5">
                   <Tooltip>
                     <TooltipTrigger
                       render={
@@ -775,7 +781,7 @@ export function AuditWorkbench({
                     >
                       <BrainCircuitIcon className="size-3.5 text-muted-foreground" />
                       <span className="text-muted-foreground">思考</span>
-                      <span className="w-7 text-center font-medium text-foreground">
+                      <span className="w-4 text-center font-medium text-foreground">
                         {activeThinking.label}
                       </span>
                     </TooltipTrigger>
@@ -783,7 +789,7 @@ export function AuditWorkbench({
                       思考强度：{activeThinking.label} — {activeThinking.hint}
                     </TooltipContent>
                   </Tooltip>
-                  <div className="w-28 shrink-0 sm:w-32">
+                  <div className="w-20 shrink-0 xl:w-24">
                     <Slider
                       aria-label="Thinking Level 思考强度"
                       min={0}
@@ -800,22 +806,51 @@ export function AuditWorkbench({
                     render={
                       <Toggle
                         variant="outline"
-                        size="sm"
-                        pressed={fastMode && config.subAgentsAvailable}
+                        pressed={isFastActive}
                         disabled={!config.subAgentsAvailable}
                         onPressedChange={(pressed) => setFastMode(pressed)}
                         aria-label="切换 Fast 模式（并行子 Agent）"
-                        className="h-8 rounded-2xl px-3 aria-pressed:border-primary/40"
+                        className={cn(
+                          "h-8 shrink-0 cursor-pointer gap-1.5 rounded-2xl px-2.5 text-xs font-medium transition-all",
+                          isFastActive
+                            ? "border-amber-500/60 bg-amber-500/15 text-amber-800 shadow-xs ring-1 ring-amber-500/20 hover:bg-amber-500/20 hover:text-amber-900 aria-pressed:bg-amber-500/15 dark:border-amber-400/50 dark:bg-amber-400/15 dark:text-amber-300 dark:ring-amber-400/20 dark:hover:bg-amber-400/20 dark:hover:text-amber-200 dark:aria-pressed:bg-amber-400/15"
+                            : "border-border bg-background text-muted-foreground hover:bg-muted/70 hover:text-foreground"
+                        )}
                       />
                     }
                   >
-                    <ZapIcon data-icon="inline-start" />
+                    <ZapIcon
+                      className={cn(
+                        "size-3.5 transition-all",
+                        isFastActive
+                          ? "fill-amber-500 text-amber-500 dark:fill-amber-400 dark:text-amber-400"
+                          : "text-muted-foreground/70"
+                      )}
+                    />
                     <span>Fast</span>
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "relative inline-flex h-3.5 w-6 shrink-0 items-center rounded-full transition-colors",
+                        isFastActive
+                          ? "bg-amber-500 dark:bg-amber-400"
+                          : "bg-muted-foreground/25"
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "block size-2.5 rounded-full shadow-xs transition-transform duration-200",
+                          isFastActive
+                            ? "translate-x-3 bg-white dark:bg-zinc-950"
+                            : "translate-x-0.5 bg-background"
+                        )}
+                      />
+                    </span>
                   </TooltipTrigger>
                   <TooltipContent>
                     {!config.subAgentsAvailable
                       ? "服务端已通过 AGENT_MAX_DEPTH=0 禁用子 Agent，无法开启 Fast 模式"
-                      : fastMode
+                      : isFastActive
                         ? "Fast 模式已开启：允许派生并行子 Agent 加速审查（交接可能略微降低精准度）"
                         : "Fast 模式已关闭：单 Agent 端到端独立审查，精准度更高；点击开启并行子 Agent"}
                   </TooltipContent>
@@ -824,7 +859,7 @@ export function AuditWorkbench({
 
               <Button
                 type="submit"
-                className="ml-auto"
+                className="ml-auto shrink-0"
                 disabled={
                   submitting ||
                   files.length === 0 ||
