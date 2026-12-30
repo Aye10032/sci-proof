@@ -396,7 +396,7 @@ export function TaskMonitor({ taskId }: { taskId: string }) {
     return (
       <div
         data-slot="task-detail-page"
-        className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-4 px-4 py-4 sm:overflow-hidden sm:px-6"
+        className="mx-auto flex min-h-0 w-full max-w-[1480px] flex-1 flex-col gap-4 px-4 py-4 sm:overflow-hidden sm:px-6"
       >
         <Skeleton className="h-9 w-full shrink-0 rounded-2xl" />
         <Skeleton className="h-36 w-full shrink-0 rounded-2xl" />
@@ -481,7 +481,7 @@ export function TaskMonitor({ taskId }: { taskId: string }) {
   return (
     <div
       data-slot="task-detail-page"
-      className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-4 px-4 py-4 sm:overflow-hidden sm:px-6"
+      className="mx-auto flex min-h-0 w-full max-w-[1480px] flex-1 flex-col gap-4 px-4 py-4 sm:overflow-hidden sm:px-6"
     >
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
@@ -609,6 +609,11 @@ export function TaskMonitor({ taskId }: { taskId: string }) {
         </div>
       </div>
 
+      {!(
+        activeTab === "report" &&
+        meta.status === "completed" &&
+        meta.reportReady
+      ) && (
       <Card size="sm" className="shrink-0">
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -742,6 +747,7 @@ export function TaskMonitor({ taskId }: { taskId: string }) {
           )}
         </CardContent>
       </Card>
+      )}
 
       <Tabs
         value={activeTab}
@@ -809,6 +815,21 @@ export function TaskMonitor({ taskId }: { taskId: string }) {
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
                   <span>
+                    清单{" "}
+                    <strong className="text-foreground">
+                      {meta.reportSummary.checklistCounts.pass}
+                    </strong>{" "}
+                    通过 /{" "}
+                    <strong className="text-destructive">
+                      {meta.reportSummary.checklistCounts.fail}
+                    </strong>{" "}
+                    未通过
+                    {meta.reportSummary.checklistCounts.warning > 0
+                      ? ` / ${meta.reportSummary.checklistCounts.warning} 待核实`
+                      : ""}
+                  </span>
+                  <span>·</span>
+                  <span>
                     严重{" "}
                     <strong className="text-destructive">
                       {meta.reportSummary.issueCounts.critical}
@@ -830,31 +851,21 @@ export function TaskMonitor({ taskId }: { taskId: string }) {
                     </strong>
                   </span>
                   <span>·</span>
-                  <span>
-                    数据核验{" "}
-                    <strong className="text-foreground">
-                      {meta.reportSummary.verificationCounts.match}
-                    </strong>{" "}
-                    一致 /{" "}
-                    <strong className="text-foreground">
-                      {meta.reportSummary.verificationCounts.mismatch +
-                        meta.reportSummary.verificationCounts.suspicious}
-                    </strong>{" "}
-                    异常
-                  </span>
+                  <span>耗时 {formatDuration(elapsedMs)}</span>
                   {meta.reportSummary.journalCompliance && (
                     <>
                       <span>·</span>
                       <span>
                         投稿规范{" "}
-                        <strong className="text-foreground">
-                          {meta.reportSummary.journalCompliance.pass}
-                        </strong>{" "}
-                        符合 /{" "}
-                        <strong className="text-foreground">
+                        <strong className="text-destructive">
                           {meta.reportSummary.journalCompliance.fail}
                         </strong>{" "}
-                        不符
+                        不符 /{" "}
+                        <strong className="text-foreground">
+                          {meta.reportSummary.journalCompliance.warning +
+                            meta.reportSummary.journalCompliance.manual_check}
+                        </strong>{" "}
+                        待核对
                       </span>
                     </>
                   )}

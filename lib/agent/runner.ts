@@ -120,35 +120,55 @@ export function coerceDraftReportData(
 ): ReportData | null {
   const direct = ReportDataSchema.safeParse(raw);
   if (direct.success) {
-    const hasContent =
-      direct.data.verificationMatrix.length > 0 ||
-      direct.data.issues.length > 0 ||
-      direct.data.imageAudit.length > 0 ||
-      Boolean(direct.data.journalCompliance) ||
-      direct.data.executiveSummary.trim().length > 0;
-    return hasContent ? direct.data : null;
+    return direct.data;
   }
 
   if (!isPlainObject(raw)) {
     return null;
   }
 
+  const parsedChecklist = Array.isArray(raw.checklist)
+    ? raw.checklist
+        .filter(isPlainObject)
+        .map((item, idx) => ({
+          id: asNonEmptyString(item.id, `check_${idx + 1}`),
+          name: asNonEmptyString(item.name, `检查项 ${idx + 1}`),
+          status: normalizeEnum(
+            item.status,
+            ["pass", "warning", "fail", "not_applicable"] as const,
+            "not_applicable"
+          ),
+          summary: asNonEmptyString(item.summary, "详见报告内容。"),
+          ...(item.issueCount !== undefined
+            ? { issueCount: asNonNegativeInt(item.issueCount, 0) }
+            : {}),
+        }))
+    : [];
+
+  const firstNonPassChecklistId = parsedChecklist.find(
+    (item) => item.status === "fail" || item.status === "warning"
+  )?.id;
+
   const verificationMatrix = Array.isArray(raw.verificationMatrix)
     ? raw.verificationMatrix
         .filter(isPlainObject)
+        .filter((row) => String(row.status ?? "").trim().toLowerCase() !== "match")
         .map((row) => ({
           item: asNonEmptyString(row.item, "未命名核查项"),
           manuscriptClaim: asNonEmptyString(row.manuscriptClaim, "未提供"),
           rawDataResult: asNonEmptyString(row.rawDataResult, "未提供"),
           status: normalizeEnum(
             row.status,
-            ["match", "mismatch", "suspicious", "unverifiable"] as const,
+            ["mismatch", "suspicious", "unverifiable"] as const,
             "unverifiable"
           ),
           sourceFiles: asStringArray(row.sourceFiles),
           notes: asNonEmptyString(row.notes, ""),
         }))
     : [];
+
+  const defaultIssueChecklistId =
+    firstNonPassChecklistId || "text_data_consistency";
 
   const issues = Array.isArray(raw.issues)
     ? raw.issues
@@ -160,6 +180,10 @@ export function coerceDraftReportData(
           ),
           title: asNonEmptyString(issue.title, `待复核问题 ${idx + 1}`),
           category: asNonEmptyString(issue.category, "数据核查"),
+          checklistId: asNonEmptyString(
+            issue.checklistId,
+            defaultIssueChecklistId
+          ),
           severity: normalizeEnum(
             issue.severity,
             ["critical", "high", "medium", "low"] as const,
@@ -187,12 +211,13 @@ export function coerceDraftReportData(
   const imageAudit = Array.isArray(raw.imageAudit)
     ? raw.imageAudit
         .filter(isPlainObject)
+        .filter((img) => String(img.status ?? "").trim().toLowerCase() !== "pass")
         .map((img) => ({
           file: asNonEmptyString(img.file, "未命名图像"),
           method: asNonEmptyString(img.method, "综合核查"),
           status: normalizeEnum(
             img.status,
-            ["pass", "warning", "issue"] as const,
+            ["warning", "issue"] as const,
             "warning"
           ),
           findings: asNonEmptyString(img.findings, "详见执行轨迹日志。"),
@@ -227,12 +252,15 @@ export function coerceDraftReportData(
         items: Array.isArray(raw.journalCompliance.items)
           ? raw.journalCompliance.items
               .filter(isPlainObject)
+              .filter(
+                (item) => String(item.status ?? "").trim().toLowerCase() !== "pass"
+              )
               .map((item) => ({
                 requirement: asNonEmptyString(item.requirement, "投稿规范条目"),
                 category: asNonEmptyString(item.category, "综合"),
                 status: normalizeEnum(
                   item.status,
-                  ["pass", "warning", "fail", "manual_check"] as const,
+                  ["warning", "fail", "manual_check"] as const,
                   "manual_check"
                 ),
                 currentManuscriptState: asNonEmptyString(
@@ -250,6 +278,7 @@ export function coerceDraftReportData(
 
   const rawSummary = asNonEmptyString(raw.executiveSummary, "");
   const hasStructuredItems =
+    parsedChecklist.length > 0 ||
     verificationMatrix.length > 0 ||
     issues.length > 0 ||
     imageAudit.length > 0 ||
@@ -267,6 +296,20 @@ export function coerceDraftReportData(
         ? "medium"
         : "low";
 
+  const checklist =
+    parsedChecklist.length > 0
+      ? parsedChecklist
+      : [
+          {
+            id: "text_data_consistency",
+            name: "综合数据与完整性审查",
+            status: issues.length > 0 ? ("fail" as const) : ("warning" as const),
+            summary:
+              rawSummary || "报告草稿未提供完整审查清单，请结合下方异常明细核查。",
+            issueCount: issues.length,
+          },
+        ];
+
   const rawOverview = isPlainObject(raw.manuscriptOverview)
     ? raw.manuscriptOverview
     : {};
@@ -281,6 +324,7 @@ export function coerceDraftReportData(
     ),
     executiveSummary:
       rawSummary || "已基于工作区核查结果整理出结构化审查条目，详见下方明细。",
+    checklist,
     manuscriptOverview: {
       filesAnalyzed:
         filesAnalyzed.length > 0
@@ -391,6 +435,17 @@ async function ensureFallbackReport(params: {
 
     const synthesisPrompt = `你刚才对科研论文与原始数据进行了核查，但尚未成功通过 publish_report 发布报告。请基于以下执行记录、工作区草稿与最终分析文本，整理成完整的结构化审查报告 JSON（严格遵守 schema，使用简体中文，绝不可编造未在日志中出现的数值）：
 
+要求：
+1. 必须填写置顶 \`checklist\` 数组（覆盖 data_reuse、randomness、text_data_consistency、statistical_validity、formula_integrity、figure_text_consistency、image_duplication、data_traceability${
+      params.meta.hasJournalGuidelines ? "、journal_compliance" : ""
+    }，每项含 id, name, status ["pass"|"warning"|"fail"|"not_applicable"], summary, issueCount）。
+2. 通过项与不适用项只在 \`checklist\` 给出一句话结论；\`verificationMatrix\` 仅保留 mismatch/suspicious/unverifiable，\`imageAudit\` 仅保留 warning/issue${
+      params.meta.hasJournalGuidelines
+        ? "，`journalCompliance.items` 仅保留 warning/fail/manual_check"
+        : ""
+    }，严禁把一致/通过项写入明细数组。
+3. 每条 issue 请填写对应的 \`checklistId\`，并保证 \`description\` 与 \`evidence\` 不完全重复。
+
 ${
   params.finalAssistantText
     ? `## 最终分析结论\n${params.finalAssistantText}\n\n`
@@ -417,8 +472,10 @@ ${traceLines}${draftRawSnippet}`;
           prompt: `${synthesisPrompt}
 
 请**仅输出一个合法的 JSON 对象**（不要输出解释性文字），包含字段：
-title, riskLevel ("low"|"medium"|"high"|"critical"), executiveSummary, manuscriptOverview ({ filesAnalyzed, tablesChecked, figuresChecked, spreadsheetsChecked }), verificationMatrix, issues, imageAudit, embeddedFigures${
-            params.meta.hasJournalGuidelines ? ", journalCompliance" : ""
+title, riskLevel ("low"|"medium"|"high"|"critical"), executiveSummary, checklist (Array<{ id, name, status, summary, issueCount? }>), manuscriptOverview ({ filesAnalyzed, tablesChecked, figuresChecked, spreadsheetsChecked }), verificationMatrix (仅 mismatch/suspicious/unverifiable), issues (含 checklistId), imageAudit (仅 warning/issue), embeddedFigures${
+            params.meta.hasJournalGuidelines
+              ? ", journalCompliance (items 仅 warning/fail/manual_check)"
+              : ""
           }, methodologyNotes。`,
         });
         const extracted = extractJsonObjectFromText(plain.text);

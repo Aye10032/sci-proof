@@ -50,14 +50,19 @@ export interface ReportSummary {
     low: number;
   };
   verificationCounts: {
-    match: number;
     mismatch: number;
     suspicious: number;
     unverifiable: number;
   };
+  checklistCounts: {
+    pass: number;
+    warning: number;
+    fail: number;
+    not_applicable: number;
+    total: number;
+  };
   journalCompliance?: {
     overallStatus: "compliant" | "minor_revisions" | "major_revisions";
-    pass: number;
     warning: number;
     fail: number;
     manual_check: number;

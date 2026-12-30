@@ -726,11 +726,12 @@ export function createCodexToolRouter(
         const reportBytes = Buffer.byteLength(html, "utf-8");
         const embeddedCount = Object.keys(resolvedImages).length;
         return {
-          modelText: `Report validated and published to report.html (${reportBytes} bytes, ${embeddedCount} embedded figure(s), ${reportData.verificationMatrix.length} verification items, ${reportData.issues.length} issues).`,
+          modelText: `Report validated and published to report.html (${reportBytes} bytes, ${reportData.checklist.length} checklist item(s), ${embeddedCount} embedded figure(s), ${reportData.verificationMatrix.length} verification items, ${reportData.issues.length} issues).`,
           logOutput: {
             saved: true,
             sourcePath: reportRelPath,
             reportBytes,
+            checklistCount: reportData.checklist.length,
             embeddedFiguresCount: embeddedCount,
             summary,
           },

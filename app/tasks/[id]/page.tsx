@@ -16,7 +16,7 @@ function TaskMonitorFallback() {
   return (
     <div
       data-slot="task-detail-page"
-      className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-4 px-4 py-4 sm:overflow-hidden sm:px-6"
+      className="mx-auto flex min-h-0 w-full max-w-[1480px] flex-1 flex-col gap-4 px-4 py-4 sm:overflow-hidden sm:px-6"
     >
       <Skeleton className="h-9 w-full shrink-0 rounded-2xl" />
       <Skeleton className="h-36 w-full shrink-0 rounded-2xl" />

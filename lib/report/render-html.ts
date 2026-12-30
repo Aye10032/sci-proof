@@ -4,7 +4,13 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import { getPythonBin } from "@/lib/config/env";
-import type { ReportData } from "@/lib/report/schema";
+import {
+  normalizeChecklist,
+  STANDARD_CHECKLIST_ITEMS,
+  type ChecklistStatus,
+  type ReportData,
+  type ReportIssue,
+} from "@/lib/report/schema";
 import type { UploadedFileInfo } from "@/lib/storage/types";
 import { resolveSafeWorkspacePath } from "@/lib/storage/workspace";
 
@@ -137,6 +143,17 @@ function formatDate(iso: string): string {
   }
 }
 
+function extractBasename(rawPath: string): string {
+  const normalized = rawPath.replace(/\\/g, "/").replace(/\/+$/, "");
+  const parts = normalized.split("/");
+  return parts[parts.length - 1] || rawPath;
+}
+
+function toChineseSectionNum(num: number): string {
+  const labels = ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十"];
+  return labels[num - 1] ?? String(num);
+}
+
 const RISK_META: Record<
   ReportData["riskLevel"],
   { label: string; badgeClass: string; desc: string }
@@ -163,28 +180,63 @@ const RISK_META: Record<
   },
 };
 
-const SEVERITY_LABEL: Record<"critical" | "high" | "medium" | "low", string> = {
+const SEVERITY_ORDER: Record<ReportIssue["severity"], number> = {
+  critical: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+};
+
+const SEVERITY_LABEL: Record<ReportIssue["severity"], string> = {
   critical: "严重",
   high: "高风险",
   medium: "中风险",
   low: "低风险",
 };
 
+const CHECKLIST_STATUS_META: Record<
+  ChecklistStatus,
+  { label: string; badgeCls: string; cardCls: string; iconSvg: string }
+> = {
+  pass: {
+    label: "通过",
+    badgeCls: "badge-pass",
+    cardCls: "cl-pass",
+    iconSvg: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.2 8.4L6.4 11.6L12.8 4.8" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  },
+  fail: {
+    label: "未通过",
+    badgeCls: "badge-critical",
+    cardCls: "cl-fail",
+    iconSvg: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4.2 4.2L11.8 11.8M11.8 4.2L4.2 11.8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`,
+  },
+  warning: {
+    label: "待核实",
+    badgeCls: "badge-warn",
+    cardCls: "cl-warning",
+    iconSvg: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3.6V8.6M8 11.7V11.8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`,
+  },
+  not_applicable: {
+    label: "不适用",
+    badgeCls: "badge-muted",
+    cardCls: "cl-na",
+    iconSvg: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 8H12.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`,
+  },
+};
+
 const VERIFICATION_LABEL: Record<
-  "match" | "mismatch" | "suspicious" | "unverifiable",
+  "mismatch" | "suspicious" | "unverifiable",
   { label: string; cls: string }
 > = {
-  match: { label: "一致", cls: "badge-pass" },
   mismatch: { label: "不一致", cls: "badge-critical" },
   suspicious: { label: "存疑", cls: "badge-warn" },
-  unverifiable: { label: "待核实/缺少原始数据", cls: "badge-muted" },
+  unverifiable: { label: "待核实", cls: "badge-muted" },
 };
 
 const IMAGE_STATUS_LABEL: Record<
-  "pass" | "warning" | "issue",
+  "warning" | "issue",
   { label: string; cls: string }
 > = {
-  pass: { label: "通过", cls: "badge-pass" },
   warning: { label: "待注意", cls: "badge-warn" },
   issue: { label: "异常", cls: "badge-critical" },
 };
@@ -199,215 +251,469 @@ const JOURNAL_OVERALL_LABEL: Record<
 };
 
 const JOURNAL_ITEM_LABEL: Record<
-  "pass" | "warning" | "fail" | "manual_check",
+  "warning" | "fail" | "manual_check",
   { label: string; cls: string }
 > = {
-  pass: { label: "符合", cls: "badge-pass" },
   warning: { label: "建议优化", cls: "badge-warn" },
   fail: { label: "不符合", cls: "badge-critical" },
   manual_check: { label: "需人工核对", cls: "badge-muted" },
 };
+
+function renderFileChips(sourceFiles: string[]): string {
+  if (!sourceFiles.length) return "";
+  return `<div class="file-chips">${sourceFiles
+    .map((src) => {
+      const trimmed = src.trim();
+      if (!trimmed) return "";
+      return `<span class="file-chip" title="${escapeHtml(trimmed)}">${escapeHtml(
+        extractBasename(trimmed)
+      )}</span>`;
+    })
+    .filter(Boolean)
+    .join("")}</div>`;
+}
 
 export function renderHtmlReport(
   data: ReportData,
   ctx: ReportRenderContext
 ): string {
   const risk = RISK_META[data.riskLevel];
+  const checklist = normalizeChecklist(data);
+  const checklistNameById = new Map(checklist.map((item) => [item.id, item.name]));
+  for (const def of STANDARD_CHECKLIST_ITEMS) {
+    if (!checklistNameById.has(def.id)) {
+      checklistNameById.set(def.id, def.name);
+    }
+  }
+
+  const checklistCounts = {
+    pass: 0,
+    warning: 0,
+    fail: 0,
+    not_applicable: 0,
+  };
+  for (const item of checklist) {
+    checklistCounts[item.status] += 1;
+  }
+
   const counts = { critical: 0, high: 0, medium: 0, low: 0 };
   for (const issue of data.issues) {
     counts[issue.severity] += 1;
   }
 
-  const verificationRowsHtml =
-    data.verificationMatrix.length === 0
-      ? `<tr><td colspan="6" class="empty-cell">暂无数值对照条目</td></tr>`
-      : data.verificationMatrix
-          .map((row) => {
-            const st = VERIFICATION_LABEL[row.status];
-            return `
-            <tr data-search="${escapeHtml(
-              `${row.item} ${row.manuscriptClaim} ${row.rawDataResult} ${row.notes}`
-            ).toLowerCase()}">
-              <td><strong>${escapeHtml(row.item)}</strong></td>
-              <td>${escapeHtml(row.manuscriptClaim)}</td>
-              <td>${escapeHtml(row.rawDataResult)}</td>
-              <td><span class="badge ${st.cls}">${escapeHtml(st.label)}</span></td>
-              <td class="mono-sm">${escapeHtml(row.sourceFiles.join(", ") || "-")}</td>
-              <td>${escapeHtml(row.notes || "-")}</td>
-            </tr>`;
-          })
-          .join("\n");
+  const sortedIssues = [...data.issues].sort(
+    (a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]
+  );
 
-  const issuesHtml =
-    data.issues.length === 0
-      ? `<div class="empty-box">未检测到明显的数据异常或冲突问题。</div>`
-      : data.issues
-          .map((issue) => {
-            const sevCls =
-              issue.severity === "critical"
-                ? "badge-critical"
-                : issue.severity === "high"
-                ? "badge-high"
-                : issue.severity === "medium"
+  const verificationRows = data.verificationMatrix;
+  const imageRows = data.imageAudit;
+  const journalItems = data.journalCompliance?.items ?? [];
+
+  const renderedFigPaths = new Set<string>();
+  const checklistHtml = checklist
+    .map((item) => {
+      const meta = CHECKLIST_STATUS_META[item.status];
+      let actionHtml = "";
+      if (item.targetSection === "issues-section" && item.issueCount > 0) {
+        actionHtml = `<button type="button" class="cl-jump" data-jump-target="issues-section" data-filter-checklist="${escapeHtml(
+          item.id
+        )}">查看 ${item.issueCount} 项问题 ↓</button>`;
+      } else if (item.targetSection === "image-audit-section") {
+        actionHtml = `<button type="button" class="cl-jump" data-jump-target="image-audit-section">查看图像详情 ↓</button>`;
+      } else if (item.targetSection === "journal-section") {
+        actionHtml = `<button type="button" class="cl-jump" data-jump-target="journal-section">查看待修正项 ↓</button>`;
+      }
+
+      return `
+      <div class="cl-card ${meta.cardCls}">
+        <div class="cl-icon" aria-hidden="true">${meta.iconSvg}</div>
+        <div class="cl-body">
+          <div class="cl-head">
+            <span class="cl-name">${escapeHtml(item.name)}</span>
+            <span class="badge ${meta.badgeCls}">${escapeHtml(meta.label)}</span>
+          </div>
+          <p class="cl-summary">${escapeHtml(item.summary)}</p>
+          ${actionHtml ? `<div class="cl-actions">${actionHtml}</div>` : ""}
+        </div>
+      </div>`;
+    })
+    .join("\n");
+
+  const checklistHeaderBadges: string[] = [];
+  checklistHeaderBadges.push(
+    `<span class="badge badge-pass">通过 ${checklistCounts.pass}</span>`
+  );
+  if (checklistCounts.fail > 0) {
+    checklistHeaderBadges.push(
+      `<span class="badge badge-critical">未通过 ${checklistCounts.fail}</span>`
+    );
+  }
+  if (checklistCounts.warning > 0) {
+    checklistHeaderBadges.push(
+      `<span class="badge badge-warn">待核实 ${checklistCounts.warning}</span>`
+    );
+  }
+  if (checklistCounts.not_applicable > 0) {
+    checklistHeaderBadges.push(
+      `<span class="badge badge-muted">不适用 ${checklistCounts.not_applicable}</span>`
+    );
+  }
+
+  let nextSectionNumber = 2;
+
+  const hasAnyDownstreamAnomaly =
+    sortedIssues.length > 0 ||
+    verificationRows.length > 0 ||
+    imageRows.length > 0 ||
+    journalItems.length > 0;
+
+  let issuesSectionHtml = "";
+  if (sortedIssues.length > 0) {
+    const secNum = toChineseSectionNum(nextSectionNumber++);
+    const issuesHtml = sortedIssues
+      .map((issue) => {
+        const cid = issue.checklistId.trim();
+        const checklistLabel = checklistNameById.get(cid);
+        const sevCls =
+          issue.severity === "critical"
+            ? "badge-critical"
+            : issue.severity === "high"
+              ? "badge-high"
+              : issue.severity === "medium"
                 ? "badge-warn"
                 : "badge-muted";
-            const codeBlock = issue.recomputationCode
-              ? `<details class="code-details">
-                  <summary>查看 Python 验证脚本片段</summary>
-                  <pre><code>${escapeHtml(issue.recomputationCode)}</code></pre>
-                </details>`
-              : "";
-            const issueFigures = (issue.figurePaths ?? [])
-              .map((fp) => {
-                const uri = ctx.resolvedImages?.[fp.trim()];
-                if (!uri) return "";
-                return `<figure class="embedded-fig">
-                  <img src="${uri}" alt="${escapeHtml(issue.title)}" loading="lazy" />
-                  <figcaption class="mono-sm">${escapeHtml(fp)}</figcaption>
-                </figure>`;
-              })
-              .filter(Boolean)
-              .join("\n");
-            const issueFiguresBlock = issueFigures
-              ? `<div class="issue-figures-grid">${issueFigures}</div>`
-              : "";
-            return `
-            <article class="issue-card sev-${escapeHtml(issue.severity)}" data-severity="${escapeHtml(issue.severity)}" data-search="${escapeHtml(
-              `${issue.id} ${issue.title} ${issue.category} ${issue.description} ${issue.manuscriptLocation} ${issue.rawDataLocation} ${issue.evidence} ${issue.recommendation}`
-            ).toLowerCase()}">
-              <div class="issue-head">
-                <div class="issue-title-wrap">
-                  <span class="mono-id">${escapeHtml(issue.id)}</span>
-                  <h3>${escapeHtml(issue.title)}</h3>
-                </div>
-                <div class="issue-badges">
-                  <span class="badge badge-outline">${escapeHtml(issue.category)}</span>
-                  <span class="badge ${sevCls}">${escapeHtml(SEVERITY_LABEL[issue.severity])}</span>
-                </div>
-              </div>
-              <p class="issue-desc">${escapeHtml(issue.description)}</p>
-              <div class="issue-grid">
-                <div>
-                  <span class="meta-k">论文位置</span>
-                  <span class="meta-v">${escapeHtml(issue.manuscriptLocation || "-")}</span>
-                </div>
-                <div>
-                  <span class="meta-k">原始数据位置</span>
-                  <span class="meta-v">${escapeHtml(issue.rawDataLocation || "-")}</span>
-                </div>
-              </div>
-              <div class="evidence-box">
-                <div class="meta-k">核查证据</div>
-                <pre>${escapeHtml(issue.evidence)}</pre>
-              </div>
-              ${issueFiguresBlock}
-              <div class="recommend-box">
-                <strong>修改建议：</strong>${escapeHtml(issue.recommendation)}
-              </div>
-              ${codeBlock}
-            </article>`;
+        const codeBlock = issue.recomputationCode
+          ? `<details class="code-details">
+              <summary>查看 Python 验证脚本片段</summary>
+              <pre><code>${escapeHtml(issue.recomputationCode)}</code></pre>
+            </details>`
+          : "";
+        const issueFigures = (issue.figurePaths ?? [])
+          .map((fp) => {
+            const trimmed = fp.trim();
+            const uri = ctx.resolvedImages?.[trimmed];
+            if (!uri) return "";
+            renderedFigPaths.add(trimmed);
+            return `<figure class="embedded-fig">
+              <img src="${uri}" alt="${escapeHtml(issue.title)}" loading="lazy" />
+              <figcaption class="mono-sm" title="${escapeHtml(trimmed)}">${escapeHtml(
+                extractBasename(trimmed)
+              )}</figcaption>
+            </figure>`;
           })
+          .filter(Boolean)
           .join("\n");
+        const issueFiguresBlock = issueFigures
+          ? `<div class="issue-figures-grid">${issueFigures}</div>`
+          : "";
 
-  const imageRowsHtml =
-    data.imageAudit.length === 0
-      ? `<tr><td colspan="4" class="empty-cell">本次上传材料未包含需要检查的插图，或未记录插图核查项。</td></tr>`
-      : data.imageAudit
-          .map((img) => {
-            const st = IMAGE_STATUS_LABEL[img.status];
-            const figUri = img.figurePath
-              ? ctx.resolvedImages?.[img.figurePath.trim()]
-              : undefined;
-            const previewHtml = figUri
-              ? `<div class="table-fig-wrap">
-                  <img src="${figUri}" alt="${escapeHtml(img.file)}" loading="lazy" />
-                </div>`
-              : "";
-            return `
-            <tr>
-              <td class="mono-sm">${escapeHtml(img.file)}</td>
-              <td>${escapeHtml(img.method)}</td>
-              <td><span class="badge ${st.cls}">${escapeHtml(st.label)}</span></td>
-              <td>${escapeHtml(img.findings)}${previewHtml}</td>
-            </tr>`;
-          })
-          .join("\n");
+        const descNorm = issue.description.trim();
+        const evNorm = issue.evidence.trim();
+        const showEvidence = evNorm.length > 0 && evNorm !== descNorm;
+        const evidenceBlock = showEvidence
+          ? `<div class="evidence-box">
+              <div class="meta-k">核查证据</div>
+              <pre>${escapeHtml(issue.evidence)}</pre>
+            </div>`
+          : "";
 
-  const journalSectionHtml = data.journalCompliance
-    ? (() => {
-        const jc = data.journalCompliance;
-        const overall = JOURNAL_OVERALL_LABEL[jc.overallStatus];
-        const rows =
-          jc.items.length === 0
-            ? `<tr><td colspan="5" class="empty-cell">未列出具体投稿规范检查项</td></tr>`
-            : jc.items
-                .map((item) => {
-                  const st = JOURNAL_ITEM_LABEL[item.status];
-                  return `
-                  <tr>
-                    <td><span class="badge badge-outline">${escapeHtml(item.category)}</span></td>
-                    <td><strong>${escapeHtml(item.requirement)}</strong></td>
-                    <td><span class="badge ${st.cls}">${escapeHtml(st.label)}</span></td>
-                    <td>${escapeHtml(item.currentManuscriptState)}</td>
-                    <td>${escapeHtml(item.suggestion)}</td>
-                  </tr>`;
-                })
-                .join("\n");
+        const searchText = escapeHtml(
+          `${issue.id} ${issue.title} ${issue.category} ${checklistLabel ?? ""} ${issue.description} ${issue.manuscriptLocation} ${issue.rawDataLocation} ${showEvidence ? issue.evidence : ""} ${issue.recommendation}`
+        ).toLowerCase();
+
         return `
-        <section class="section" id="journal-section">
-          <div class="section-head">
-            <h2>四、期刊投稿规范审查</h2>
-            <span class="badge ${overall.cls}">${escapeHtml(overall.label)}</span>
+        <article class="issue-card sev-${escapeHtml(issue.severity)}" data-severity="${escapeHtml(
+          issue.severity
+        )}" data-checklist-id="${escapeHtml(cid)}" data-search="${searchText}">
+          <div class="issue-head">
+            <div class="issue-title-wrap">
+              <span class="mono-id">${escapeHtml(issue.id)}</span>
+              <h3>${escapeHtml(issue.title)}</h3>
+            </div>
+            <div class="issue-badges">
+              ${
+                checklistLabel && checklistLabel !== issue.category
+                  ? `<span class="badge badge-outline">${escapeHtml(checklistLabel)}</span>`
+                  : `<span class="badge badge-outline">${escapeHtml(issue.category)}</span>`
+              }
+              <span class="badge ${sevCls}">${escapeHtml(SEVERITY_LABEL[issue.severity])}</span>
+            </div>
           </div>
-          <p class="section-lead">${escapeHtml(jc.targetGuidelinesSummary)}</p>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th style="width:12%">检查维度</th>
-                  <th style="width:24%">投稿要求</th>
-                  <th style="width:12%">状态</th>
-                  <th style="width:26%">当前稿件情况</th>
-                  <th style="width:26%">修改建议</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${rows}
-              </tbody>
-            </table>
+          <p class="issue-desc">${escapeHtml(issue.description)}</p>
+          <div class="issue-grid">
+            <div>
+              <span class="meta-k">论文位置</span>
+              <span class="meta-v">${escapeHtml(issue.manuscriptLocation || "-")}</span>
+            </div>
+            <div>
+              <span class="meta-k">原始数据位置</span>
+              <span class="meta-v mono-sm">${escapeHtml(issue.rawDataLocation || "-")}</span>
+            </div>
           </div>
-        </section>`;
-      })()
-    : "";
+          ${evidenceBlock}
+          ${issueFiguresBlock}
+          <div class="recommend-box">
+            <strong>修改建议：</strong>${escapeHtml(issue.recommendation)}
+          </div>
+          ${codeBlock}
+        </article>`;
+      })
+      .join("\n");
 
+    const filterPills: string[] = [
+      `<button class="pill active" type="button" data-filter="all">全部 (${sortedIssues.length})</button>`,
+    ];
+    for (const sev of ["critical", "high", "medium", "low"] as const) {
+      if (counts[sev] > 0) {
+        filterPills.push(
+          `<button class="pill" type="button" data-filter="${sev}">${SEVERITY_LABEL[sev]} (${counts[sev]})</button>`
+        );
+      }
+    }
+
+    issuesSectionHtml = `
+    <section class="section" id="issues-section">
+      <div class="section-head">
+        <h2>${secNum}、问题与疑点详情</h2>
+        <span class="badge badge-outline">仅列示异常 · 共 ${sortedIssues.length} 项</span>
+      </div>
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <div class="filter-pills" role="group" aria-label="按严重程度筛选">
+            ${filterPills.join("\n            ")}
+          </div>
+          <div class="active-filter-chip hidden" id="checklist-filter-chip">
+            <span id="checklist-filter-label"></span>
+            <button type="button" id="clear-checklist-filter" class="chip-close">显示全部 ×</button>
+          </div>
+        </div>
+        <input class="search-input" id="search-input" type="search" placeholder="搜索问题、表格、文件名…" />
+      </div>
+      <div class="issue-list" id="issue-list">
+        ${issuesHtml}
+      </div>
+      <div class="empty-box hidden" id="issues-empty-filter">当前筛选条件下没有匹配的问题。</div>
+    </section>`;
+  } else if (!hasAnyDownstreamAnomaly) {
+    const secNum = toChineseSectionNum(nextSectionNumber++);
+    issuesSectionHtml = `
+    <section class="section" id="issues-section">
+      <div class="section-head">
+        <h2>${secNum}、问题与疑点详情</h2>
+        <span class="badge badge-pass">0 项异常</span>
+      </div>
+      <div class="all-pass-box">
+        <div class="all-pass-icon" aria-hidden="true">${CHECKLIST_STATUS_META.pass.iconSvg}</div>
+        <div>
+          <strong>全部核心审查项均已通过，未发现需要重点修正的异常问题。</strong>
+          <div class="all-pass-sub">已通过项均已在上方审查清单中确认，下方不再冗长罗列一致明细。</div>
+        </div>
+      </div>
+    </section>`;
+  }
+
+  let matrixSectionHtml = "";
+  if (verificationRows.length > 0) {
+    const secNum = toChineseSectionNum(nextSectionNumber++);
+    const verificationRowsHtml = verificationRows
+      .map((row) => {
+        const st = VERIFICATION_LABEL[row.status];
+        const chips = renderFileChips(row.sourceFiles);
+        const notesHtml = row.notes?.trim()
+          ? `<div class="cell-note">补充说明：${escapeHtml(row.notes.trim())}</div>`
+          : "";
+        return `
+        <tr data-search="${escapeHtml(
+          `${row.item} ${row.manuscriptClaim} ${row.rawDataResult} ${row.sourceFiles.join(" ")} ${row.notes}`
+        ).toLowerCase()}">
+          <td>
+            <div class="cell-item-title">${escapeHtml(row.item)}</div>
+            ${chips}
+          </td>
+          <td>${escapeHtml(row.manuscriptClaim)}</td>
+          <td>
+            <div>${escapeHtml(row.rawDataResult)}</div>
+            ${notesHtml}
+          </td>
+          <td><span class="badge ${st.cls}">${escapeHtml(st.label)}</span></td>
+        </tr>`;
+      })
+      .join("\n");
+
+    matrixSectionHtml = `
+    <section class="section" id="matrix-section">
+      <div class="section-head">
+        <h2>${secNum}、异常与待核验数值对照明细</h2>
+        <span class="badge badge-outline">共 ${verificationRows.length} 项异常/待核验</span>
+      </div>
+      <div class="table-wrap">
+        <table id="matrix-table">
+          <colgroup>
+            <col style="width:26%" />
+            <col style="width:24%" />
+            <col style="width:38%" />
+            <col style="width:12%" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th>核查项与数据来源</th>
+              <th>论文报告值</th>
+              <th>原始数据重算与核验说明</th>
+              <th>核验状态</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${verificationRowsHtml}
+          </tbody>
+        </table>
+      </div>
+    </section>`;
+  }
+
+  let imageAuditSectionHtml = "";
+  if (imageRows.length > 0) {
+    const secNum = toChineseSectionNum(nextSectionNumber++);
+    const imageRowsHtml = imageRows
+      .map((img) => {
+        const st = IMAGE_STATUS_LABEL[img.status];
+        const trimmedPath = img.figurePath?.trim();
+        const figUri = trimmedPath ? ctx.resolvedImages?.[trimmedPath] : undefined;
+        if (figUri && trimmedPath) {
+          renderedFigPaths.add(trimmedPath);
+        }
+        const previewHtml = figUri
+          ? `<div class="table-fig-wrap">
+              <img src="${figUri}" alt="${escapeHtml(img.file)}" loading="lazy" />
+            </div>`
+          : "";
+        return `
+        <tr>
+          <td class="mono-sm">${escapeHtml(img.file)}</td>
+          <td>${escapeHtml(img.method)}</td>
+          <td><span class="badge ${st.cls}">${escapeHtml(st.label)}</span></td>
+          <td>${escapeHtml(img.findings)}${previewHtml}</td>
+        </tr>`;
+      })
+      .join("\n");
+
+    imageAuditSectionHtml = `
+    <section class="section" id="image-audit-section">
+      <div class="section-head">
+        <h2>${secNum}、异常插图与图像取证详情</h2>
+        <span class="badge badge-outline">共 ${imageRows.length} 项异常/待注意</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <colgroup>
+            <col style="width:28%" />
+            <col style="width:20%" />
+            <col style="width:12%" />
+            <col style="width:40%" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th>图像文件 / 来源</th>
+              <th>核查方法</th>
+              <th>结论</th>
+              <th>异常发现与说明</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${imageRowsHtml}
+          </tbody>
+        </table>
+      </div>
+    </section>`;
+  }
+
+  // Deduplicate embeddedFigures already displayed in issues or abnormal images.
   const embeddedGalleryItems = (data.embeddedFigures ?? [])
     .map((fig) => {
-      const uri = ctx.resolvedImages?.[fig.path.trim()];
+      const trimmed = fig.path?.trim();
+      if (!trimmed || renderedFigPaths.has(trimmed)) return "";
+      const uri = ctx.resolvedImages?.[trimmed];
       if (!uri) return "";
+      renderedFigPaths.add(trimmed);
       return `<figure class="embedded-fig">
         <div class="embedded-fig-title">${escapeHtml(fig.title)}</div>
         <img src="${uri}" alt="${escapeHtml(fig.title)}" loading="lazy" />
         ${
           fig.caption
             ? `<figcaption>${escapeHtml(fig.caption)}</figcaption>`
-            : `<figcaption class="mono-sm">${escapeHtml(fig.path)}</figcaption>`
+            : `<figcaption class="mono-sm" title="${escapeHtml(trimmed)}">${escapeHtml(
+                extractBasename(trimmed)
+              )}</figcaption>`
         }
       </figure>`;
     })
     .filter(Boolean);
 
-  const embeddedGallerySectionHtml =
-    embeddedGalleryItems.length > 0
-      ? `<section class="section" id="embedded-figures-section">
-          <div class="section-head">
-            <h2>可视化重算与取证对比图集</h2>
-            <span class="badge badge-outline">共 ${embeddedGalleryItems.length} 幅内嵌图表</span>
-          </div>
-          <div class="gallery-grid">
-            ${embeddedGalleryItems.join("\n")}
-          </div>
-        </section>`
-      : "";
+  let embeddedGallerySectionHtml = "";
+  if (embeddedGalleryItems.length > 0) {
+    const secNum = toChineseSectionNum(nextSectionNumber++);
+    embeddedGallerySectionHtml = `
+    <section class="section" id="embedded-figures-section">
+      <div class="section-head">
+        <h2>${secNum}、可视化取证对比图集</h2>
+        <span class="badge badge-outline">共 ${embeddedGalleryItems.length} 幅补充图表</span>
+      </div>
+      <div class="gallery-grid">
+        ${embeddedGalleryItems.join("\n")}
+      </div>
+    </section>`;
+  }
+
+  let journalSectionHtml = "";
+  if (data.journalCompliance && journalItems.length > 0) {
+    const secNum = toChineseSectionNum(nextSectionNumber++);
+    const jc = data.journalCompliance;
+    const overall = JOURNAL_OVERALL_LABEL[jc.overallStatus];
+    const rows = journalItems
+      .map((item) => {
+        const st = JOURNAL_ITEM_LABEL[item.status];
+        return `
+        <tr>
+          <td><span class="badge badge-outline">${escapeHtml(item.category)}</span></td>
+          <td><strong>${escapeHtml(item.requirement)}</strong></td>
+          <td><span class="badge ${st.cls}">${escapeHtml(st.label)}</span></td>
+          <td>${escapeHtml(item.currentManuscriptState)}</td>
+          <td>${escapeHtml(item.suggestion)}</td>
+        </tr>`;
+      })
+      .join("\n");
+
+    journalSectionHtml = `
+    <section class="section" id="journal-section">
+      <div class="section-head">
+        <h2>${secNum}、期刊投稿规范待修正项</h2>
+        <span class="badge ${overall.cls}">${escapeHtml(overall.label)}</span>
+      </div>
+      <p class="section-lead">${escapeHtml(jc.targetGuidelinesSummary)}</p>
+      <div class="table-wrap">
+        <table>
+          <colgroup>
+            <col style="width:14%" />
+            <col style="width:24%" />
+            <col style="width:12%" />
+            <col style="width:25%" />
+            <col style="width:25%" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th>检查维度</th>
+              <th>投稿要求</th>
+              <th>状态</th>
+              <th>当前稿件情况</th>
+              <th>修改建议</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows}
+          </tbody>
+        </table>
+      </div>
+    </section>`;
+  }
 
   const filesRowsHtml = ctx.files
     .map(
@@ -420,6 +726,11 @@ export function renderHtmlReport(
       </tr>`
     )
     .join("\n");
+
+  const checklistIssuesCount = checklistCounts.fail + checklistCounts.warning;
+  const checklistLabelsJson = JSON.stringify(
+    Object.fromEntries(checklistNameById)
+  ).replace(/</g, "\\u003c");
 
   return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -438,17 +749,20 @@ export function renderHtmlReport(
       --accent: #1d4ed8;
       --pass-bg: #dcfce7;
       --pass-fg: #166534;
+      --pass-border: #86efac;
       --warn-bg: #fef3c7;
       --warn-fg: #92400e;
+      --warn-border: #fcd34d;
       --high-bg: #ffedd5;
       --high-fg: #9a3412;
       --crit-bg: #fee2e2;
       --crit-fg: #991b1b;
+      --crit-border: #fca5a5;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 28px 18px 64px;
+      padding: 24px 24px 56px;
       background: var(--bg);
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -456,7 +770,8 @@ export function renderHtmlReport(
       font-size: 14px;
     }
     .container {
-      max-width: 1100px;
+      max-width: 1400px;
+      width: 100%;
       margin: 0 auto;
       display: flex;
       flex-direction: column;
@@ -517,7 +832,7 @@ export function renderHtmlReport(
     .meta-bar {
       display: flex;
       flex-wrap: wrap;
-      gap: 12px 24px;
+      gap: 10px 24px;
       font-size: 12px;
       color: var(--muted);
       border-top: 1px solid var(--border);
@@ -539,22 +854,25 @@ export function renderHtmlReport(
     }
     .kpi-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
       gap: 12px;
     }
     .kpi {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 12px;
-      padding: 14px 16px;
+      padding: 14px 18px;
     }
     .kpi-label { font-size: 12px; color: var(--muted); }
-    .kpi-value { font-size: 24px; font-weight: 700; margin-top: 4px; }
+    .kpi-value { font-size: 24px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .kpi-value.kpi-sm { font-size: 17px; padding-top: 6px; }
+    .kpi-pass { color: var(--pass-fg); }
+    .kpi-danger { color: var(--crit-fg); }
     .section {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 14px;
-      padding: 22px 24px;
+      padding: 22px 26px;
       display: flex;
       flex-direction: column;
       gap: 14px;
@@ -564,6 +882,12 @@ export function renderHtmlReport(
       justify-content: space-between;
       align-items: center;
       gap: 12px;
+      flex-wrap: wrap;
+    }
+    .head-badges {
+      display: flex;
+      align-items: center;
+      gap: 6px;
       flex-wrap: wrap;
     }
     h2 {
@@ -579,6 +903,7 @@ export function renderHtmlReport(
     .section-lead {
       margin: 0;
       color: var(--muted);
+      font-size: 13px;
     }
     .badge {
       display: inline-flex;
@@ -599,11 +924,135 @@ export function renderHtmlReport(
       border: 1px solid var(--border);
       color: var(--muted);
     }
+
+    /* Checklist Grid */
+    .checklist-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 12px;
+    }
+    @media (min-width: 860px) {
+      .checklist-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+    .cl-card {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      background: var(--card);
+    }
+    .cl-card.cl-pass {
+      border-color: var(--pass-border);
+      background: #f0fdf4;
+    }
+    .cl-card.cl-fail {
+      border-color: var(--crit-border);
+      background: #fef2f2;
+    }
+    .cl-card.cl-warning {
+      border-color: var(--warn-border);
+      background: #fffbeb;
+    }
+    .cl-card.cl-na {
+      background: #f8fafc;
+    }
+    .cl-icon {
+      width: 26px;
+      height: 26px;
+      border-radius: 999px;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin-top: 1px;
+    }
+    .cl-icon svg {
+      width: 14px;
+      height: 14px;
+    }
+    .cl-pass .cl-icon { background: var(--pass-bg); color: var(--pass-fg); }
+    .cl-fail .cl-icon { background: var(--crit-bg); color: var(--crit-fg); }
+    .cl-warning .cl-icon { background: var(--warn-bg); color: var(--warn-fg); }
+    .cl-na .cl-icon { background: #e2e8f0; color: var(--muted); }
+    .cl-body {
+      min-width: 0;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .cl-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .cl-name {
+      font-weight: 700;
+      font-size: 14px;
+      color: var(--text);
+    }
+    .cl-summary {
+      margin: 0;
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+    .cl-actions {
+      margin-top: 4px;
+    }
+    .cl-jump {
+      appearance: none;
+      border: none;
+      background: transparent;
+      padding: 0;
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .cl-jump:hover { text-decoration: underline; }
+
+    .all-pass-box {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      border: 1px solid var(--pass-border);
+      background: #f0fdf4;
+      color: var(--pass-fg);
+      border-radius: 12px;
+      padding: 18px 20px;
+    }
+    .all-pass-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 999px;
+      background: var(--pass-bg);
+      color: var(--pass-fg);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .all-pass-icon svg { width: 18px; height: 18px; }
+    .all-pass-sub { font-size: 13px; color: #166534; opacity: 0.9; margin-top: 2px; }
+
     .toolbar {
       display: flex;
       justify-content: space-between;
       align-items: center;
       gap: 10px;
+      flex-wrap: wrap;
+    }
+    .toolbar-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
       flex-wrap: wrap;
     }
     .filter-pills {
@@ -615,7 +1064,7 @@ export function renderHtmlReport(
       border: 1px solid var(--border);
       background: var(--card);
       color: var(--muted);
-      padding: 5px 11px;
+      padding: 5px 12px;
       border-radius: 999px;
       font-size: 12px;
       cursor: pointer;
@@ -625,13 +1074,38 @@ export function renderHtmlReport(
       color: #fff;
       border-color: var(--text);
     }
+    .active-filter-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      color: #1e40af;
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .chip-close {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: #1d4ed8;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 0 2px;
+    }
+    .chip-close:hover { text-decoration: underline; }
     .search-input {
       border: 1px solid var(--border);
       border-radius: 8px;
-      padding: 6px 11px;
+      padding: 6px 12px;
       font-size: 13px;
-      min-width: 220px;
+      min-width: 240px;
     }
+
+    /* Tables — spacious fixed layout preventing column crushing */
     .table-wrap {
       overflow-x: auto;
       border: 1px solid var(--border);
@@ -639,14 +1113,18 @@ export function renderHtmlReport(
     }
     table {
       width: 100%;
+      min-width: 880px;
+      table-layout: fixed;
       border-collapse: collapse;
       font-size: 13px;
       text-align: left;
     }
     th, td {
-      padding: 10px 12px;
+      padding: 11px 14px;
       border-bottom: 1px solid var(--border);
       vertical-align: top;
+      overflow-wrap: break-word;
+      word-break: normal;
     }
     th {
       background: var(--subtle);
@@ -655,6 +1133,36 @@ export function renderHtmlReport(
       font-size: 12px;
     }
     tr:last-child td { border-bottom: none; }
+    .cell-item-title {
+      font-weight: 600;
+      color: var(--text);
+    }
+    .cell-note {
+      margin-top: 6px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .file-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-top: 6px;
+    }
+    .file-chip {
+      display: inline-flex;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      color: var(--muted);
+      background: var(--subtle);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 2px 7px;
+    }
+
     .empty-cell, .empty-box {
       text-align: center;
       color: var(--muted);
@@ -669,7 +1177,7 @@ export function renderHtmlReport(
       border: 1px solid var(--border);
       border-left-width: 4px;
       border-radius: 10px;
-      padding: 16px;
+      padding: 16px 18px;
       display: flex;
       flex-direction: column;
       gap: 10px;
@@ -702,15 +1210,16 @@ export function renderHtmlReport(
     .mono-sm {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 12px;
-      word-break: break-all;
+      overflow-wrap: anywhere;
+      word-break: normal;
     }
     .issue-desc { margin: 0; }
     .issue-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 10px;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px;
       background: var(--subtle);
-      padding: 10px 12px;
+      padding: 10px 14px;
       border-radius: 8px;
     }
     .meta-k {
@@ -718,6 +1227,7 @@ export function renderHtmlReport(
       font-size: 11px;
       color: var(--muted);
       font-weight: 600;
+      margin-bottom: 2px;
     }
     .meta-v { font-size: 13px; }
     .evidence-box pre, .code-details pre {
@@ -736,7 +1246,7 @@ export function renderHtmlReport(
       background: #eff6ff;
       border: 1px solid #bfdbfe;
       color: #1e3a8a;
-      padding: 10px 12px;
+      padding: 10px 14px;
       border-radius: 8px;
       font-size: 13px;
     }
@@ -748,7 +1258,7 @@ export function renderHtmlReport(
     }
     .gallery-grid, .issue-figures-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
       gap: 14px;
     }
     .embedded-fig {
@@ -780,13 +1290,55 @@ export function renderHtmlReport(
     }
     .table-fig-wrap {
       margin-top: 8px;
-      max-width: 420px;
+      max-width: 480px;
     }
+
+    /* Appendix collapsible */
+    .appendix-details {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    .appendix-details > summary {
+      list-style: none;
+      cursor: pointer;
+      padding: 16px 26px;
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      user-select: none;
+    }
+    .appendix-details > summary::-webkit-details-marker { display: none; }
+    .appendix-details > summary:hover { background: var(--subtle); color: var(--text); }
+    .appendix-summary-meta {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--muted);
+    }
+    .appendix-body {
+      padding: 4px 26px 22px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
     .hidden { display: none !important; }
+    @media (max-width: 768px) {
+      body { padding: 14px 12px 40px; }
+      .hero, .section { padding: 16px; }
+      .appendix-details > summary { padding: 14px 16px; }
+      .appendix-body { padding: 4px 16px 16px; }
+      .search-input { width: 100%; min-width: 0; }
+    }
     @media print {
       body { background: #fff; padding: 0; }
-      .hero-actions, .toolbar { display: none !important; }
-      .section, .hero, .kpi { break-inside: avoid; }
+      .hero-actions, .toolbar, .cl-actions { display: none !important; }
+      .section, .hero, .kpi, .cl-card { break-inside: avoid; }
       .code-details[open] pre, .evidence-box pre {
         background: #f8fafc;
         color: #0f172a;
@@ -828,139 +1380,123 @@ export function renderHtmlReport(
 
     <section class="kpi-grid" aria-label="核心统计指标">
       <div class="kpi">
+        <div class="kpi-label">清单通过项</div>
+        <div class="kpi-value kpi-pass">${checklistCounts.pass} / ${checklist.length}</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">未通过 / 待核实项</div>
+        <div class="kpi-value${checklistIssuesCount > 0 ? " kpi-danger" : ""}">${checklistIssuesCount}</div>
+      </div>
+      <div class="kpi">
         <div class="kpi-label">严重 / 高风险问题</div>
-        <div class="kpi-value">${counts.critical + counts.high}</div>
+        <div class="kpi-value${counts.critical + counts.high > 0 ? " kpi-danger" : ""}">${counts.critical + counts.high}</div>
       </div>
       <div class="kpi">
         <div class="kpi-label">中 / 低风险问题</div>
         <div class="kpi-value">${counts.medium + counts.low}</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">已核查数据表格</div>
-        <div class="kpi-value">${data.manuscriptOverview.spreadsheetsChecked}</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">已核查论文表 / 图</div>
-        <div class="kpi-value">${data.manuscriptOverview.tablesChecked} / ${data.manuscriptOverview.figuresChecked}</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">上传材料文件数</div>
-        <div class="kpi-value">${ctx.files.length}</div>
+        <div class="kpi-label">核查覆盖范围</div>
+        <div class="kpi-value kpi-sm">${data.manuscriptOverview.tablesChecked} 表 · ${data.manuscriptOverview.figuresChecked} 图 · ${data.manuscriptOverview.spreadsheetsChecked} 数据文件</div>
       </div>
     </section>
 
-    <section class="section">
+    <section class="section" id="checklist-section">
       <div class="section-head">
-        <h2>一、数值交叉核验矩阵</h2>
-        <span class="badge badge-outline">共 ${data.verificationMatrix.length} 项对照</span>
-      </div>
-      <div class="table-wrap">
-        <table id="matrix-table">
-          <thead>
-            <tr>
-              <th style="width:16%">核查项</th>
-              <th style="width:20%">论文报告值</th>
-              <th style="width:22%">原始数据重算结果</th>
-              <th style="width:12%">核验状态</th>
-              <th style="width:14%">来源文件</th>
-              <th style="width:16%">备注</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${verificationRowsHtml}
-          </tbody>
-        </table>
-      </div>
-    </section>
-
-    <section class="section">
-      <div class="section-head">
-        <h2>二、发现的问题与疑点详情</h2>
-        <span class="badge badge-outline">共 ${data.issues.length} 项</span>
-      </div>
-      <div class="toolbar">
-        <div class="filter-pills" role="group" aria-label="按严重程度筛选">
-          <button class="pill active" type="button" data-filter="all">全部 (${data.issues.length})</button>
-          <button class="pill" type="button" data-filter="critical">严重 (${counts.critical})</button>
-          <button class="pill" type="button" data-filter="high">高风险 (${counts.high})</button>
-          <button class="pill" type="button" data-filter="medium">中风险 (${counts.medium})</button>
-          <button class="pill" type="button" data-filter="low">低风险 (${counts.low})</button>
+        <h2>一、核心审查清单（Audit Checklist）</h2>
+        <div class="head-badges">
+          ${checklistHeaderBadges.join("\n          ")}
         </div>
-        <input class="search-input" id="search-input" type="search" placeholder="搜索问题、表格、文件名…" />
       </div>
-      <div class="issue-list" id="issue-list">
-        ${issuesHtml}
+      <p class="section-lead">已通过的检查项仅在此清单确认，下方不再展开细节；以下正文仅列示未通过或存在疑点的具体问题。</p>
+      <div class="checklist-grid">
+        ${checklistHtml}
       </div>
     </section>
 
-    <section class="section">
-      <div class="section-head">
-        <h2>三、插图与实验图像核查</h2>
-        <span class="badge badge-outline">共 ${data.imageAudit.length} 项</span>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th style="width:26%">图像文件 / 来源</th>
-              <th style="width:20%">核查方法</th>
-              <th style="width:12%">结论</th>
-              <th style="width:42%">检查结果与说明</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${imageRowsHtml}
-          </tbody>
-        </table>
-      </div>
-    </section>
+    ${issuesSectionHtml}
+
+    ${matrixSectionHtml}
+
+    ${imageAuditSectionHtml}
 
     ${embeddedGallerySectionHtml}
 
     ${journalSectionHtml}
 
-    <section class="section">
-      <div class="section-head">
-        <h2>${data.journalCompliance ? "五" : "四"}、上传材料清单与核查方法说明</h2>
+    <details class="appendix-details" id="appendix-section">
+      <summary>
+        <span>附录：上传材料清单与核查方法说明</span>
+        <span class="appendix-summary-meta">共 ${ctx.files.length} 个文件 · 点击展开 ▾</span>
+      </summary>
+      <div class="appendix-body">
+        <p class="section-lead" style="margin-top:10px">${escapeHtml(data.methodologyNotes)}</p>
+        <div class="table-wrap">
+          <table>
+            <colgroup>
+              <col style="width:48%" />
+              <col style="width:16%" />
+              <col style="width:14%" />
+              <col style="width:22%" />
+            </colgroup>
+            <thead>
+              <tr>
+                <th>工作区文件路径</th>
+                <th>分类</th>
+                <th>大小</th>
+                <th>上传来源</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${filesRowsHtml}
+            </tbody>
+          </table>
+        </div>
       </div>
-      <p class="section-lead">${escapeHtml(data.methodologyNotes)}</p>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th style="width:48%">工作区文件路径</th>
-              <th style="width:16%">分类</th>
-              <th style="width:14%">大小</th>
-              <th style="width:22%">上传来源</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${filesRowsHtml}
-          </tbody>
-        </table>
-      </div>
-    </section>
+    </details>
   </main>
 
   <script>
     (function () {
       var activeFilter = 'all';
+      var activeChecklistId = '';
       var query = '';
+      var checklistLabels = ${checklistLabelsJson};
       var pills = document.querySelectorAll('.pill[data-filter]');
       var issues = document.querySelectorAll('.issue-card');
       var matrixRows = document.querySelectorAll('#matrix-table tbody tr[data-search]');
       var searchInput = document.getElementById('search-input');
       var toggleBtn = document.getElementById('toggle-code-btn');
+      var chipWrap = document.getElementById('checklist-filter-chip');
+      var chipLabel = document.getElementById('checklist-filter-label');
+      var clearChipBtn = document.getElementById('clear-checklist-filter');
+      var emptyFilterBox = document.getElementById('issues-empty-filter');
       var codeExpanded = false;
 
       function applyFilters() {
+        var visibleIssues = 0;
         for (var i = 0; i < issues.length; i++) {
           var card = issues[i];
-          var sev = card.getAttribute('data-severity');
+          var sev = card.getAttribute('data-severity') || '';
+          var cid = card.getAttribute('data-checklist-id') || '';
           var text = card.getAttribute('data-search') || '';
           var matchSev = activeFilter === 'all' || sev === activeFilter;
+          var matchCl = !activeChecklistId || cid === activeChecklistId;
           var matchQ = !query || text.indexOf(query) !== -1;
-          card.classList.toggle('hidden', !(matchSev && matchQ));
+          var show = matchSev && matchCl && matchQ;
+          card.classList.toggle('hidden', !show);
+          if (show) visibleIssues++;
+        }
+        if (emptyFilterBox) {
+          emptyFilterBox.classList.toggle('hidden', visibleIssues > 0);
+        }
+        if (chipWrap && chipLabel) {
+          if (activeChecklistId) {
+            chipLabel.textContent = '已筛选：' + (checklistLabels[activeChecklistId] || activeChecklistId);
+            chipWrap.classList.remove('hidden');
+          } else {
+            chipWrap.classList.add('hidden');
+          }
         }
         for (var j = 0; j < matrixRows.length; j++) {
           var row = matrixRows[j];
@@ -976,6 +1512,33 @@ export function renderHtmlReport(
             pills[k].classList.toggle('active', pills[k] === this);
           }
           applyFilters();
+        });
+      }
+
+      if (clearChipBtn) {
+        clearChipBtn.addEventListener('click', function () {
+          activeChecklistId = '';
+          applyFilters();
+        });
+      }
+
+      var jumpBtns = document.querySelectorAll('.cl-jump[data-jump-target]');
+      for (var m = 0; m < jumpBtns.length; m++) {
+        jumpBtns[m].addEventListener('click', function () {
+          var targetId = this.getAttribute('data-jump-target');
+          var filterCid = this.getAttribute('data-filter-checklist') || '';
+          if (targetId === 'issues-section' && filterCid) {
+            activeChecklistId = filterCid;
+            activeFilter = 'all';
+            for (var p = 0; p < pills.length; p++) {
+              pills[p].classList.toggle('active', pills[p].getAttribute('data-filter') === 'all');
+            }
+            applyFilters();
+          }
+          var el = targetId ? document.getElementById(targetId) : null;
+          if (el && el.scrollIntoView) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
         });
       }
 

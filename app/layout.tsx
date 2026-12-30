@@ -42,7 +42,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         notoSans.variable
       )}
     >
-      <body className="flex min-h-full flex-col bg-background text-foreground sm:has-data-[slot=task-detail-page]:h-dvh sm:has-data-[slot=task-detail-page]:overflow-hidden sm:[&:has([data-slot=task-detail-page])>footer]:hidden">
+      <body className="flex min-h-full flex-col bg-background text-foreground sm:has-data-[slot=task-detail-page]:h-dvh sm:has-data-[slot=task-detail-page]:overflow-hidden sm:[&:has([data-slot=task-detail-page])>footer]:hidden sm:[&:has([data-slot=task-detail-page])>header>div]:max-w-[1480px]">
         <TooltipProvider>
           <header className="sticky top-0 z-40 shrink-0 border-b bg-background/95 backdrop-blur">
             <div className="mx-auto flex h-14 w-full max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
