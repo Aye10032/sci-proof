@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 
 import { getPythonBin } from "@/lib/config/env";
@@ -133,6 +134,122 @@ export function detectSandboxCapabilities(): SandboxCapabilities {
   return cachedCapabilities;
 }
 
+function isPathCovered(target: string, roots: readonly string[]): boolean {
+  const normalizedTarget = path.resolve(target);
+  return roots.some((root) => {
+    const normalizedRoot = path.resolve(root);
+    return (
+      normalizedTarget === normalizedRoot ||
+      normalizedTarget.startsWith(normalizedRoot + path.sep)
+    );
+  });
+}
+
+function isSafeReadOnlyMountPrefix(candidate: string, taskDir: string): boolean {
+  const resolved = path.resolve(candidate);
+  const homeDir = path.resolve(os.homedir());
+  const homeParent = path.dirname(homeDir);
+  const resolvedTaskDir = path.resolve(taskDir);
+
+  if (resolved === path.parse(resolved).root) return false;
+  if (resolved === homeDir) return false;
+  if (homeDir !== path.parse(homeDir).root && resolved === homeParent) {
+    return false;
+  }
+  if (isPathCovered(resolvedTaskDir, [resolved])) return false;
+  return true;
+}
+
+function readPyvenvHomeDir(venvRoot: string): string | null {
+  const cfgPath = path.join(venvRoot, "pyvenv.cfg");
+  let content: string;
+  try {
+    content = fsSync.readFileSync(cfgPath, "utf-8");
+  } catch {
+    return null;
+  }
+  for (const line of content.split(/\r?\n/)) {
+    const match = /^\s*home\s*=\s*(.+?)\s*$/.exec(line);
+    if (!match) continue;
+    const rawHome = match[1].trim();
+    if (!path.isAbsolute(rawHome)) return null;
+    const resolved = path.resolve(rawHome);
+    if (fsSync.existsSync(/*turbopackIgnore: true*/ resolved)) {
+      return resolved;
+    }
+    return null;
+  }
+  return null;
+}
+
+function addSafeBinPrefix(
+  candidates: Set<string>,
+  binDir: string,
+  taskDir: string
+): void {
+  const prefix = path.resolve(binDir, "..");
+  if (isSafeReadOnlyMountPrefix(prefix, taskDir)) {
+    candidates.add(prefix);
+  } else if (isSafeReadOnlyMountPrefix(binDir, taskDir)) {
+    candidates.add(path.resolve(binDir));
+  }
+}
+
+export function collectPythonReadOnlyMounts(
+  pythonBin: string,
+  taskDir: string,
+  alreadyMountedRoots: readonly string[]
+): string[] {
+  if (!path.isAbsolute(pythonBin)) {
+    return [];
+  }
+
+  const candidates = new Set<string>();
+  const venvRoot = path.resolve(path.dirname(pythonBin), "..");
+  if (fsSync.existsSync(/*turbopackIgnore: true*/ venvRoot)) {
+    candidates.add(venvRoot);
+  }
+
+  try {
+    const realPythonBin = fsSync.realpathSync(/*turbopackIgnore: true*/ pythonBin);
+    addSafeBinPrefix(candidates, path.dirname(realPythonBin), taskDir);
+  } catch {
+    // Ignore unresolved symlink targets gracefully.
+  }
+
+  const pyvenvHome = readPyvenvHomeDir(venvRoot);
+  if (pyvenvHome) {
+    addSafeBinPrefix(candidates, pyvenvHome, taskDir);
+    try {
+      const realHome = fsSync.realpathSync(/*turbopackIgnore: true*/ pyvenvHome);
+      if (realHome !== pyvenvHome) {
+        addSafeBinPrefix(candidates, realHome, taskDir);
+      }
+    } catch {
+      // Ignore unresolved realpath gracefully.
+    }
+  }
+
+  const sorted = Array.from(candidates)
+    .filter(
+      (dir) =>
+        fsSync.existsSync(/*turbopackIgnore: true*/ dir) &&
+        isSafeReadOnlyMountPrefix(dir, taskDir)
+    )
+    .sort((a, b) => a.length - b.length);
+
+  const selected: string[] = [];
+  for (const dir of sorted) {
+    if (
+      !isPathCovered(dir, alreadyMountedRoots) &&
+      !isPathCovered(dir, selected)
+    ) {
+      selected.push(dir);
+    }
+  }
+  return selected;
+}
+
 /**
  * Builds a clean, sanitized environment dictionary matching Codex's
  * `UNIFIED_EXEC_ENV` + isolated Python workspace paths, completely stripping
@@ -147,6 +264,10 @@ export function buildSanitizedExecEnv(taskDir: string): NodeJS.ProcessEnv {
   const pythonDir = path.isAbsolute(pythonBin)
     ? path.dirname(pythonBin)
     : null;
+  const venvRoot =
+    pythonDir && fsSync.existsSync(path.join(path.resolve(pythonDir, ".."), "pyvenv.cfg"))
+      ? path.resolve(pythonDir, "..")
+      : null;
   const basePath = process.env.PATH || "/usr/local/bin:/usr/bin:/bin";
   const mergedPath = pythonDir
     ? `${pythonDir}${path.delimiter}${basePath}`
@@ -156,6 +277,7 @@ export function buildSanitizedExecEnv(taskDir: string): NodeJS.ProcessEnv {
     NODE_ENV: process.env.NODE_ENV ?? "production",
     ...UNIFIED_EXEC_BASE_ENV,
     PATH: mergedPath,
+    ...(venvRoot ? { VIRTUAL_ENV: venvRoot } : {}),
     HOME: workDir,
     TMPDIR: tmpDir,
     TEMP: tmpDir,
@@ -224,22 +346,26 @@ export async function prepareSandboxedCommand(params: {
   }
 
   const bwrapArgs: string[] = [];
+  const mountedRoots: string[] = [];
 
   for (const sysRoot of LINUX_READONLY_SYSTEM_ROOTS) {
     if (fsSync.existsSync(/*turbopackIgnore: true*/ sysRoot)) {
       bwrapArgs.push("--ro-bind", sysRoot, sysRoot);
+      mountedRoots.push(sysRoot);
     }
   }
 
   bwrapArgs.push("--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp");
 
-  // If the project `.venv` lives outside system roots (e.g., `/home/.../sci-proof/.venv`),
-  // bind-mount the virtualenv directory read-only so `.venv/bin/python` & site-packages work inside bwrap.
-  if (path.isAbsolute(caps.pythonBin)) {
-    const venvRoot = path.resolve(path.dirname(caps.pythonBin), "..");
-    if (fsSync.existsSync(venvRoot)) {
-      bwrapArgs.push("--ro-bind", venvRoot, venvRoot);
-    }
+  // Bind-mount the project `.venv` and the underlying standalone Python installation prefix
+  // (e.g. `uv`-managed CPython under `~/.local/share/uv/python/...`) read-only so `.venv/bin/python`
+  // is never a dangling symlink inside `bwrap`.
+  for (const roMount of collectPythonReadOnlyMounts(
+    caps.pythonBin,
+    params.taskDir,
+    mountedRoots
+  )) {
+    bwrapArgs.push("--ro-bind", roMount, roMount);
   }
 
   // Mount the entire task directory read-only first (protecting `input/`, `guidelines.txt`, `meta.json`, `events.jsonl`),
