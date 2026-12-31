@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 
-import { enqueueTask, getQueueSummary } from "@/lib/agent/scheduler";
+import {
+  enqueueTask,
+  getQueueSummary,
+  getTaskQueuePosition,
+  isTaskActive,
+} from "@/lib/agent/scheduler";
 import {
   getAgentMaxDepth,
   getMaxUploadBytes,
@@ -12,12 +17,71 @@ import {
 import { cleanupExpiredTasks } from "@/lib/storage/cleanup";
 import {
   createTaskWorkspace,
+  deleteTask,
+  isTaskExpired,
   readTaskMeta,
+  validateTaskId,
   type UploadedInputFile,
 } from "@/lib/storage/workspace";
+import type { TaskStatus } from "@/lib/storage/types";
 
-export async function GET() {
-  return NextResponse.json(getQueueSummary());
+interface TaskListStatusItem {
+  status: TaskStatus;
+  title?: string;
+  queuePosition?: number;
+  reportReady: boolean;
+}
+
+const MAX_STATUS_QUERY_IDS = 20;
+
+export async function GET(request: Request) {
+  const summary = getQueueSummary();
+  const url = new URL(request.url);
+  const rawIds = url.searchParams.get("ids");
+  if (!rawIds) {
+    return NextResponse.json(summary);
+  }
+
+  const ids = Array.from(
+    new Set(
+      rawIds
+        .split(",")
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0 && validateTaskId(id))
+    )
+  ).slice(0, MAX_STATUS_QUERY_IDS);
+
+  if (ids.length === 0) {
+    return NextResponse.json({ ...summary, tasks: {} });
+  }
+
+  const tasks: Record<string, TaskListStatusItem | null> = {};
+  await Promise.all(
+    ids.map(async (id) => {
+      const meta = await readTaskMeta(id);
+      if (!meta) {
+        tasks[id] = null;
+        return;
+      }
+      if (isTaskExpired(meta)) {
+        await deleteTask(id);
+        tasks[id] = null;
+        return;
+      }
+      const status: TaskStatus =
+        isTaskActive(id) && meta.status === "queued" ? "running" : meta.status;
+      const queuePosition =
+        status === "queued" ? getTaskQueuePosition(id)?.position : undefined;
+      tasks[id] = {
+        status,
+        title: meta.title,
+        ...(queuePosition !== undefined ? { queuePosition } : {}),
+        reportReady: meta.reportReady,
+      };
+    })
+  );
+
+  return NextResponse.json({ ...summary, tasks });
 }
 
 export async function POST(request: Request) {
@@ -101,7 +165,12 @@ export async function POST(request: Request) {
     });
 
     const queue = await enqueueTask(meta.id);
-    const latestMeta = (await readTaskMeta(meta.id)) ?? meta;
+    const storedMeta = (await readTaskMeta(meta.id)) ?? meta;
+    const latestMeta = {
+      ...storedMeta,
+      status: queue.startedImmediately ? ("running" as const) : storedMeta.status,
+      queuePosition: queue.startedImmediately ? undefined : queue.position,
+    };
 
     return NextResponse.json(
       { taskId: meta.id, meta: latestMeta, queue },

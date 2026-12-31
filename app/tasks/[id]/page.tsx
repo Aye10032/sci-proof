@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 
+import { TaskDetailLayoutSync } from "@/components/task-detail-layout-sync";
 import { TaskMonitor } from "@/components/task-monitor";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -31,8 +32,11 @@ export default function TaskPage({
   params: Promise<{ id: string }>;
 }) {
   return (
-    <Suspense fallback={<TaskMonitorFallback />}>
-      <TaskMonitorLoader params={params} />
-    </Suspense>
+    <>
+      <TaskDetailLayoutSync />
+      <Suspense fallback={<TaskMonitorFallback />}>
+        <TaskMonitorLoader params={params} />
+      </Suspense>
+    </>
   );
 }

@@ -34,7 +34,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     <html
       lang="zh-CN"
       className={cn(
-        "h-full sm:has-data-[slot=task-detail-page]:h-dvh sm:has-data-[slot=task-detail-page]:overflow-hidden",
+        "group/root h-full sm:data-[task-detail-page]:h-dvh sm:data-[task-detail-page]:overflow-hidden",
         "antialiased",
         geistSans.variable,
         geistMono.variable,
@@ -42,10 +42,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         notoSans.variable
       )}
     >
-      <body className="flex min-h-full flex-col bg-background text-foreground sm:has-data-[slot=task-detail-page]:h-dvh sm:has-data-[slot=task-detail-page]:overflow-hidden sm:[&:has([data-slot=task-detail-page])>footer]:hidden sm:[&:has([data-slot=task-detail-page])>header>div]:max-w-[1480px]">
+      <body className="flex min-h-full flex-col bg-background text-foreground sm:group-data-[task-detail-page]/root:h-dvh sm:group-data-[task-detail-page]/root:overflow-hidden">
         <TooltipProvider>
           <header className="sticky top-0 z-40 shrink-0 border-b bg-background/95 backdrop-blur">
-            <div className="mx-auto flex h-14 w-full max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
+            <div className="mx-auto flex h-14 w-full max-w-6xl items-center justify-between gap-4 px-4 sm:px-6 sm:group-data-[task-detail-page]/root:max-w-[1480px]">
               <Link
                 href="/"
                 className="flex items-center gap-2.5 text-foreground no-underline"
@@ -89,7 +89,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
 
           <main className="flex min-h-0 flex-1 flex-col">{children}</main>
 
-          <footer className="shrink-0 border-t bg-muted/30">
+          <footer className="shrink-0 border-t bg-muted/30 sm:group-data-[task-detail-page]/root:hidden">
             <div className="mx-auto flex w-full max-w-6xl flex-col items-start justify-between gap-2 px-4 py-4 text-xs text-muted-foreground sm:flex-row sm:items-center sm:px-6">
               <span>
                 SciProof · 支持本地与在线双模型（OpenAI 兼容接口）及隔离 Python 沙箱重算

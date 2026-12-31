@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import {
   AlertCircleIcon,
   ArchiveIcon,
+  BanIcon,
   BrainCircuitIcon,
   CheckCircle2Icon,
   ClockIcon,
@@ -15,6 +16,7 @@ import {
   FolderUpIcon,
   GlobeIcon,
   ImageIcon,
+  Loader2Icon,
   PresentationIcon,
   SparklesIcon,
   Trash2Icon,
@@ -68,13 +70,14 @@ import {
   clearRecentTasks as clearStoredRecentTasks,
   getRecentTasksServerSnapshot,
   getRecentTasksSnapshot,
-  patchRecentTaskTitles,
+  patchRecentTasks,
   removeRecentTasks,
   subscribeRecentTasks,
   upsertRecentTask,
   type RecentTaskEntry,
 } from "@/lib/storage/recent-tasks";
 import { deriveTitleFromUploadNames } from "@/lib/storage/task-title";
+import type { TaskStatus } from "@/lib/storage/types";
 import { cn } from "@/lib/utils";
 
 type UiThinkingLevel = "low" | "medium" | "high";
@@ -150,6 +153,84 @@ function getFileTypeMeta(name: string): {
   return { label: "其他文件", Icon: FileTextIcon };
 }
 
+function getRecentTaskStatusUi(
+  status?: TaskStatus,
+  queuePosition?: number
+): {
+  label: string;
+  tooltip: string;
+  badgeClass: string;
+  cardClass: string;
+  iconClass: string;
+  Icon: React.ComponentType<{ className?: string }>;
+} {
+  if (status === "running") {
+    return {
+      label: "运行中",
+      tooltip: "正在审查中",
+      badgeClass:
+        "border-blue-500/30 bg-blue-500/10 text-blue-700 dark:border-blue-400/30 dark:bg-blue-400/15 dark:text-blue-300",
+      cardClass:
+        "border-blue-500/30 bg-blue-500/[0.04] hover:bg-blue-500/[0.08]",
+      iconClass: "animate-spin text-blue-600 dark:text-blue-400",
+      Icon: Loader2Icon,
+    };
+  }
+  if (status === "queued") {
+    return {
+      label: queuePosition ? `排队 #${queuePosition}` : "排队中",
+      tooltip: queuePosition
+        ? `等待排队 · 第 ${queuePosition} 位`
+        : "排队等待中",
+      badgeClass:
+        "border-amber-500/30 bg-amber-500/10 text-amber-800 dark:border-amber-400/30 dark:bg-amber-400/15 dark:text-amber-300",
+      cardClass:
+        "border-amber-500/25 bg-amber-500/[0.03] hover:bg-amber-500/[0.07]",
+      iconClass: "text-amber-600 dark:text-amber-400",
+      Icon: ClockIcon,
+    };
+  }
+  if (status === "completed") {
+    return {
+      label: "已完成",
+      tooltip: "审查已完成",
+      badgeClass:
+        "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/15 dark:text-emerald-300",
+      cardClass: "bg-muted/20 hover:bg-muted/50",
+      iconClass: "text-emerald-600 dark:text-emerald-400",
+      Icon: CheckCircle2Icon,
+    };
+  }
+  if (status === "failed") {
+    return {
+      label: "失败",
+      tooltip: "审查执行失败",
+      badgeClass: "border-destructive/30 bg-destructive/10 text-destructive",
+      cardClass: "bg-muted/20 hover:bg-muted/50",
+      iconClass: "text-destructive",
+      Icon: AlertCircleIcon,
+    };
+  }
+  if (status === "cancelled") {
+    return {
+      label: "已取消",
+      tooltip: "审查已取消",
+      badgeClass: "border-border bg-muted text-muted-foreground",
+      cardClass: "bg-muted/20 hover:bg-muted/50",
+      iconClass: "text-muted-foreground",
+      Icon: BanIcon,
+    };
+  }
+  return {
+    label: "同步中…",
+    tooltip: "正在同步任务状态",
+    badgeClass: "border-border bg-muted/60 text-muted-foreground",
+    cardClass: "bg-muted/20 hover:bg-muted/50",
+    iconClass: "text-muted-foreground/70",
+    Icon: ClockIcon,
+  };
+}
+
 export function AuditWorkbench({
   config,
   initialQueue,
@@ -159,6 +240,10 @@ export function AuditWorkbench({
 }) {
   const router = useRouter();
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const inFlightSubmitRef = React.useRef(false);
+  const shouldResetAfterSubmitRef = React.useRef(false);
+  const prevIdsKeyRef = React.useRef<string | null>(null);
+  const wasHiddenRef = React.useRef(false);
 
   const initialModel: ModelProfileId = config.models.online.configured
     ? "online"
@@ -181,119 +266,141 @@ export function AuditWorkbench({
     initialQueue ?? { runningCount: 0, queuedCount: 0, maxConcurrent: 1 }
   );
 
-  React.useEffect(() => {
-    let active = true;
-
-    const fetchQueueStatus = async () => {
-      try {
-        const res = await fetch("/api/tasks", { cache: "no-store" });
-        if (!res.ok) return;
-        const data = (await res.json()) as Partial<QueueSummary>;
-        if (
-          active &&
-          typeof data.runningCount === "number" &&
-          typeof data.queuedCount === "number" &&
-          typeof data.maxConcurrent === "number"
-        ) {
-          setQueueStatus({
-            runningCount: data.runningCount,
-            queuedCount: data.queuedCount,
-            maxConcurrent: data.maxConcurrent,
-          });
-        }
-      } catch {
-        // Ignore transient polling failures.
+  React.useLayoutEffect(() => {
+    if (shouldResetAfterSubmitRef.current) {
+      shouldResetAfterSubmitRef.current = false;
+      setSubmitting(false);
+      setFiles([]);
+      setErrorMsg(null);
+    }
+    return () => {
+      setIsDragging(false);
+      if (shouldResetAfterSubmitRef.current) {
+        shouldResetAfterSubmitRef.current = false;
+        setSubmitting(false);
+        setFiles([]);
+        setErrorMsg(null);
+      } else if (!inFlightSubmitRef.current) {
+        setSubmitting(false);
       }
     };
-
-    const onFocus = () => {
-      void fetchQueueStatus();
-    };
-    window.addEventListener("focus", onFocus);
-    const timer = setInterval(() => {
-      void fetchQueueStatus();
-    }, 10_000);
-
-    return () => {
-      active = false;
-      window.removeEventListener("focus", onFocus);
-      clearInterval(timer);
-    };
   }, []);
-
-  const isQueueBusy = queueStatus.runningCount >= queueStatus.maxConcurrent;
-  const aheadWhenSubmitted = queueStatus.runningCount + queueStatus.queuedCount;
 
   const recentTasks = React.useSyncExternalStore(
     subscribeRecentTasks,
     getRecentTasksSnapshot,
     getRecentTasksServerSnapshot
   );
-  const syncedIdsRef = React.useRef<Set<string>>(new Set());
+  const recentTaskIdsKey = recentTasks.map((t) => t.id).join(",");
+  const hasActiveRecentTask = recentTasks.some(
+    (t) => t.status === "running" || t.status === "queued"
+  );
+  const isQueueActive =
+    hasActiveRecentTask ||
+    queueStatus.runningCount > 0 ||
+    queueStatus.queuedCount > 0;
 
   React.useEffect(() => {
-    const toCheck = recentTasks.filter(
-      (item) => !syncedIdsRef.current.has(item.id)
-    );
-    if (toCheck.length === 0) return;
-    for (const item of toCheck) {
-      syncedIdsRef.current.add(item.id);
+    let active = true;
+
+    const fetchLiveStatus = async () => {
+      try {
+        const query = recentTaskIdsKey
+          ? `?ids=${encodeURIComponent(recentTaskIdsKey)}`
+          : "";
+        const res = await fetch(`/api/tasks${query}`, { cache: "no-store" });
+        if (!res.ok) return;
+        const data = (await res.json()) as Partial<QueueSummary> & {
+          tasks?: Record<
+            string,
+            {
+              status: TaskStatus;
+              title?: string;
+              queuePosition?: number;
+              reportReady?: boolean;
+            } | null
+          >;
+        };
+        if (!active) return;
+
+        if (
+          typeof data.runningCount === "number" &&
+          typeof data.queuedCount === "number" &&
+          typeof data.maxConcurrent === "number"
+        ) {
+          const nextRunning = data.runningCount;
+          const nextQueued = data.queuedCount;
+          const nextMax = data.maxConcurrent;
+          setQueueStatus((prev) =>
+            prev.runningCount === nextRunning &&
+            prev.queuedCount === nextQueued &&
+            prev.maxConcurrent === nextMax
+              ? prev
+              : {
+                  runningCount: nextRunning,
+                  queuedCount: nextQueued,
+                  maxConcurrent: nextMax,
+                }
+          );
+        }
+
+        if (data.tasks) {
+          const deletedIds: string[] = [];
+          const updates = new Map<
+            string,
+            Partial<Pick<RecentTaskEntry, "title" | "status" | "queuePosition">>
+          >();
+          for (const [id, info] of Object.entries(data.tasks)) {
+            if (info === null) {
+              deletedIds.push(id);
+            } else if (info && typeof info.status === "string") {
+              updates.set(id, {
+                status: info.status,
+                queuePosition:
+                  info.status === "queued" ? info.queuePosition : undefined,
+                ...(info.title ? { title: info.title } : {}),
+              });
+            }
+          }
+          if (deletedIds.length > 0) {
+            removeRecentTasks(deletedIds);
+          }
+          if (updates.size > 0) {
+            patchRecentTasks(updates);
+          }
+        }
+      } catch {
+        // Ignore transient polling failures.
+      }
+    };
+
+    const shouldFetchNow =
+      wasHiddenRef.current || prevIdsKeyRef.current !== recentTaskIdsKey;
+    wasHiddenRef.current = false;
+    prevIdsKeyRef.current = recentTaskIdsKey;
+    if (shouldFetchNow) {
+      void fetchLiveStatus();
     }
 
-    let active = true;
-    void Promise.all(
-      toCheck.map(async (item) => {
-        try {
-          if (!item.title) {
-            const res = await fetch(
-              `/api/tasks/${encodeURIComponent(item.id)}`,
-              { cache: "no-store" }
-            );
-            if (res.status === 404 || res.status === 410) {
-              return { id: item.id, deleted: true as const };
-            }
-            if (!res.ok) return null;
-            const data = (await res.json()) as { meta?: { title?: string } };
-            const title = data.meta?.title?.trim();
-            return title ? { id: item.id, title } : null;
-          }
-
-          const res = await fetch(`/api/tasks/${encodeURIComponent(item.id)}`, {
-            method: "HEAD",
-            cache: "no-store",
-          });
-          if (res.status === 404 || res.status === 410) {
-            return { id: item.id, deleted: true as const };
-          }
-          return null;
-        } catch {
-          return null;
-        }
-      })
-    ).then((results) => {
-      if (!active) return;
-      const deletedIds: string[] = [];
-      const foundTitles = new Map<string, string>();
-      for (const r of results) {
-        if (!r) continue;
-        if ("deleted" in r && r.deleted) {
-          deletedIds.push(r.id);
-        } else if ("title" in r && r.title) {
-          foundTitles.set(r.id, r.title);
-        }
-      }
-      if (deletedIds.length > 0) {
-        removeRecentTasks(deletedIds);
-      }
-      if (foundTitles.size > 0) {
-        patchRecentTaskTitles(foundTitles);
-      }
-    });
+    const onFocus = () => {
+      void fetchLiveStatus();
+    };
+    window.addEventListener("focus", onFocus);
+    const intervalMs = isQueueActive ? 4_000 : 10_000;
+    const timer = setInterval(() => {
+      void fetchLiveStatus();
+    }, intervalMs);
 
     return () => {
       active = false;
+      wasHiddenRef.current = true;
+      window.removeEventListener("focus", onFocus);
+      clearInterval(timer);
     };
-  }, [recentTasks]);
+  }, [recentTaskIdsKey, isQueueActive]);
+
+  const isQueueBusy = queueStatus.runningCount >= queueStatus.maxConcurrent;
+  const aheadWhenSubmitted = queueStatus.runningCount + queueStatus.queuedCount;
 
   const totalBytes = React.useMemo(
     () => files.reduce((sum, f) => sum + f.size, 0),
@@ -395,6 +502,7 @@ export function AuditWorkbench({
       return;
     }
 
+    inFlightSubmitRef.current = true;
     setSubmitting(true);
     try {
       const formData = new FormData();
@@ -415,6 +523,8 @@ export function AuditWorkbench({
         meta?: {
           id: string;
           title?: string;
+          status?: TaskStatus;
+          queuePosition?: number;
           createdAt: string;
           expiresAt: string;
           modelLabel: string;
@@ -434,6 +544,8 @@ export function AuditWorkbench({
           title:
             json.meta.title ||
             deriveTitleFromUploadNames(files.map((f) => f.name)),
+          status: json.meta.status,
+          queuePosition: json.meta.queuePosition,
           createdAt: json.meta.createdAt,
           expiresAt: json.meta.expiresAt,
           modelLabel: json.meta.modelLabel,
@@ -443,8 +555,11 @@ export function AuditWorkbench({
         upsertRecentTask(entry);
       }
 
+      inFlightSubmitRef.current = false;
+      shouldResetAfterSubmitRef.current = true;
       router.push(`/tasks/${json.taskId}`);
     } catch (err) {
+      inFlightSubmitRef.current = false;
       setErrorMsg(err instanceof Error ? err.message : "创建任务失败");
       setSubmitting(false);
     }
@@ -928,11 +1043,19 @@ export function AuditWorkbench({
                 <div className="flex flex-col gap-2">
                   {recentTasks.map((task) => {
                     const displayTitle = task.title || task.id;
+                    const statusUi = getRecentTaskStatusUi(
+                      task.status,
+                      task.queuePosition
+                    );
+                    const StatusIcon = statusUi.Icon;
                     return (
                       <Link
                         key={task.id}
                         href={`/tasks/${task.id}`}
-                        className="flex items-center justify-between gap-3 rounded-xl border bg-muted/20 px-3 py-2.5 text-sm transition-colors hover:bg-muted/50"
+                        className={cn(
+                          "flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-sm transition-colors",
+                          statusUi.cardClass
+                        )}
                       >
                         <div className="flex min-w-0 flex-1 flex-col gap-1">
                           <span
@@ -943,6 +1066,12 @@ export function AuditWorkbench({
                           </span>
                           <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                             <Badge variant="outline">{task.modelLabel}</Badge>
+                            <Badge
+                              variant="outline"
+                              className={statusUi.badgeClass}
+                            >
+                              {statusUi.label}
+                            </Badge>
                             {task.hasGuidelines && (
                               <Badge variant="secondary">含投稿审查</Badge>
                             )}
@@ -957,7 +1086,21 @@ export function AuditWorkbench({
                             </span>
                           </div>
                         </div>
-                        <CheckCircle2Icon className="size-4 shrink-0 text-muted-foreground" />
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <span
+                                aria-label={statusUi.tooltip}
+                                className="flex shrink-0 items-center justify-center"
+                              />
+                            }
+                          >
+                            <StatusIcon
+                              className={cn("size-4", statusUi.iconClass)}
+                            />
+                          </TooltipTrigger>
+                          <TooltipContent>{statusUi.tooltip}</TooltipContent>
+                        </Tooltip>
                       </Link>
                     );
                   })}

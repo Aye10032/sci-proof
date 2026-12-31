@@ -45,7 +45,10 @@ import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { removeRecentTask } from "@/lib/storage/recent-tasks";
+import {
+  patchRecentTasks,
+  removeRecentTask,
+} from "@/lib/storage/recent-tasks";
 import { resolveTaskDisplayTitle } from "@/lib/storage/task-title";
 import type { AgentEvent, TaskMeta, TaskStage } from "@/lib/storage/types";
 import { cn } from "@/lib/utils";
@@ -328,6 +331,24 @@ export function TaskMonitor({ taskId }: { taskId: string }) {
       }
     };
   }, [taskId, mergeEvents]);
+
+  const metaId = meta?.id;
+  const metaStatus = meta?.status;
+  const metaQueuePosition = meta?.queuePosition;
+  React.useEffect(() => {
+    if (!metaId || !metaStatus) return;
+    patchRecentTasks(
+      new Map([
+        [
+          metaId,
+          {
+            status: metaStatus,
+            queuePosition: metaQueuePosition,
+          },
+        ],
+      ])
+    );
+  }, [metaId, metaStatus, metaQueuePosition]);
 
   React.useEffect(() => {
     if (!meta || (meta.status !== "queued" && meta.status !== "running")) {

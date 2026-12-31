@@ -1,6 +1,10 @@
+import type { TaskStatus } from "@/lib/storage/types";
+
 export interface RecentTaskEntry {
   id: string;
   title?: string;
+  status?: TaskStatus;
+  queuePosition?: number;
   createdAt: string;
   expiresAt: string;
   modelLabel: string;
@@ -117,17 +121,33 @@ export function removeRecentTask(taskId: string): void {
   removeRecentTasks([taskId]);
 }
 
-export function patchRecentTaskTitles(titlesById: Map<string, string>): void {
-  if (titlesById.size === 0) return;
+export function patchRecentTasks(
+  updatesById: Map<
+    string,
+    Partial<Pick<RecentTaskEntry, "title" | "status" | "queuePosition">>
+  >
+): void {
+  if (updatesById.size === 0) return;
   const current = readRawRecentTasks();
   let changed = false;
   const updated = current.map((entry) => {
-    const nextTitle = titlesById.get(entry.id);
-    if (nextTitle && !entry.title) {
-      changed = true;
-      return { ...entry, title: nextTitle };
+    const patch = updatesById.get(entry.id);
+    if (!patch) return entry;
+
+    let next = entry;
+    if (patch.title && patch.title !== entry.title) {
+      next = { ...next, title: patch.title };
     }
-    return entry;
+    if (patch.status !== undefined && patch.status !== entry.status) {
+      next = { ...next, status: patch.status };
+    }
+    if ("queuePosition" in patch && patch.queuePosition !== entry.queuePosition) {
+      next = { ...next, queuePosition: patch.queuePosition };
+    }
+    if (next !== entry) {
+      changed = true;
+    }
+    return next;
   });
   if (changed) {
     writeRawRecentTasks(updated);

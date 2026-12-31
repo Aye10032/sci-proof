@@ -92,6 +92,10 @@ export function getQueueSummary(): QueueSummary {
   };
 }
 
+export function isTaskActive(taskId: string): boolean {
+  return getSchedulerStore().activeTasks.has(taskId);
+}
+
 export function getTaskQueuePosition(
   taskId: string
 ): TaskQueuePosition | null {
